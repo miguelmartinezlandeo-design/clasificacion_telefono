@@ -1,0 +1,152 @@
+name: Daily PR Review Report
+
+on:
+  schedule:
+    - cron: '0 20 * * *' # Se ejecuta todos los días a las 20:00 UTC (21:00 en España)
+  workflow_dispatch:     # Te permite lanzarlo manualmente cuando quieras (como el botón "Run")
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  pr-daily-report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate PRs report
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p reports/prs
+          python3 - << 'EOF'
+          import datetime
+          import json
+          import os
+          import urllib.request
+
+          repo = os.environ["REPO"]
+          gh_token = os.environ["GITHUB_TOKEN"]
+          openai_key = os.environ.get("OPENAI_API_KEY", "")
+          today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+          out_file = f"reports/prs/{today}.md"
+
+          def gh_get(url):
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {gh_token}",
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28"
+                  }
+              )
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.loads(r.read().decode("utf-8"))
+
+          def summarize_with_ai(pr_title, pr_body, files_data, reviews_data, comments_data):
+              if not openai_key:
+                  files_list = ", ".join(f["filename"] for f in files_data) or "Ninguno"
+                  return f"- **Archivos tocados:** {files_list}\n- *(Configura `OPENAI_API_KEY` para resumen automático con IA)*"
+
+              files_text = "\n".join(
+                  f"- {f['filename']} (+{f['additions']}/-{f['deletions']}):\n{f.get('patch', '')[:1200]}"
+                  for f in files_data[:10]
+              )
+              activity_text = "\n".join(
+                  [f"Review ({r['user']['login']} - {r['state']}): {r.get('body', '')}" for r in reviews_data] +
+                  [f"Comentario ({c['user']['login']}): {c.get('body', '')}" for c in comments_data]
+              ) or "Sin actividad de reviewers todavía."
+
+              prompt = (
+                  f"Resume en español esta Pull Request de forma breve y clara.\n"
+                  f"Título: {pr_title}\n"
+                  f"Descripción: {pr_body or 'Sin descripción'}\n\n"
+                  f"Cambios en archivos:\n{files_text}\n\n"
+                  f"Actividad/Comentarios:\n{activity_text}\n\n"
+                  "Estructura la respuesta exactamente con:\n"
+                  "1. **Resumen:** qué hace el cambio en el código.\n"
+                  "2. **Principales cambios:** lista corta por archivo.\n"
+                  "3. **Actividad del reviewer:** qué ha comentado o si sigue pendiente."
+              )
+
+              payload = {
+                  "model": "gpt-4o-mini",
+                  "messages": [
+                      {"role": "system", "content": "Eres un asistente técnico que redacta reportes diarios de Pull Requests en Markdown."},
+                      {"role": "user", "content": prompt}
+                  ],
+                  "temperature": 0.2
+              }
+              req = urllib.request.Request(
+                  "https://api.openai.com/v1/chat/completions",
+                  data=json.dumps(payload).encode("utf-8"),
+                  headers={
+                      "Authorization": f"Bearer {openai_key}",
+                      "Content-Type": "application/json"
+                  },
+                  method="POST"
+              )
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+                  return data["choices"][0]["message"]["content"].strip()
+
+          prs = gh_get(f"https://api.github.com/repos/{repo}/pulls?state=open&per_page=50")
+
+          lines = [
+              "# Reporte Diario de Revisión de Pull Requests",
+              f"**Fecha:** {today}",
+              f"**Repositorio:** `{repo}`",
+              ""
+          ]
+
+          pending_count = 0
+          for pr in prs:
+              num = pr["number"]
+              reviews = gh_get(f"https://api.github.com/repos/{repo}/pulls/{num}/reviews")
+              approved = any(r.get("state") == "APPROVED" for r in reviews)
+              reviewers = pr.get("requested_reviewers", [])
+
+              # Filtra PRs sin reviewer asignado o que aún no están aprobadas (igual que el prompt del vídeo)
+              if not reviewers or not approved:
+                  pending_count += 1
+                  files = gh_get(f"https://api.github.com/repos/{repo}/pulls/{num}/files")
+                  comments = gh_get(f"https://api.github.com/repos/{repo}/issues/{num}/comments")
+
+                  status_label = "Sin reviewer asignado" if not reviewers else "Pendiente de aprobación"
+                  summary = summarize_with_ai(pr["title"], pr.get("body", ""), files, reviews, comments)
+
+                  lines.extend([
+                      f"## Pull Request #{num}: \"{pr['title']}\"",
+                      f"- **URL:** {pr['html_url']}",
+                      f"- **Autor:** @{pr['user']['login']} | **Rama:** `{pr['head']['ref']}` → `{pr['base']['ref']}`",
+                      f"- **Estado:** {status_label}",
+                      "",
+                      summary,
+                      "",
+                      "---",
+                      ""
+                  ])
+
+          if pending_count == 0:
+              lines.append("No hay Pull Requests pendientes de reviewer ni de aprobación hoy.")
+
+          report_md = "\n".join(lines)
+          with open(out_file, "w", encoding="utf-8") as f:
+              f.write(report_md + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as s:
+              s.write(report_md + "\n")
+          EOF
+
+      - name: Save report to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add reports/prs/
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: daily PR review report ($(date -u +%Y-%m-%d))"
+            git push
+          fi
