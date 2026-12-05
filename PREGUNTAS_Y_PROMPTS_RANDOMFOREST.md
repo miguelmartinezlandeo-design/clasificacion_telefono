@@ -86,9 +86,19 @@ Los prompts de abajo están **reconstruidos a partir de las decisiones, el códi
 
 > Resume hasta qué sección llegó el notebook, las decisiones y resultados comprobados, qué sigue siendo provisional y qué conjunto debe permanecer reservado. Crea además una guía de las preguntas que condujeron al estado actual, identificando claramente cualquier reconstrucción retrospectiva.
 
-**Decisión y resultado:** El notebook llega a la sección 61. La prioridad acordada para seguir es **reducir el sobreajuste**, vigilando Recall y F1 para `churn=True`. `max_depth=15` y `min_samples_split=20` son candidatos provisionales; `X_test` no se debe usar para seleccionar parámetros.
+**Decisión y resultado:** El notebook llega a la sección 62. La prioridad acordada es **reducir el sobreajuste**, vigilando Recall y F1 para `churn=True`. `max_depth=15` y `min_samples_split=20` siguen siendo candidatos provisionales; `X_test` no se debe usar para seleccionar parámetros.
 
-## Criterio y resultados del experimento más reciente
+### 9. Comparar `min_samples_leaf`
+
+**Pregunta guía:** ¿Exigir más observaciones en cada hoja reduce el sobreajuste sin perder demasiada capacidad para detectar abandonos?
+
+**Prompt reconstruido:**
+
+> Manteniendo `n_estimators=100`, `max_depth=15` y `min_samples_split=20`, compara `min_samples_leaf` 1, 5, 10 y 20 en las mismas cinco particiones estratificadas de `X_train` y `y_train`. Presenta los promedios de entrenamiento y validación, la desviación estándar de validación y las brechas para Accuracy, Precision, Recall, F1-score y ROC-AUC. Interpreta especialmente Recall y F1 para `churn=True`, y conserva `X_test` para la evaluación final.
+
+**Decisión y resultado:** `min_samples_leaf=20` redujo las brechas, pero el Recall de validación cayó a 0,036. `min_samples_leaf=1` obtuvo el mayor Accuracy (0,934), Recall (0,567), F1 (0,709) y ROC-AUC (0,913) de validación entre los candidatos. Por ahora es el candidato más prometedor para conservar la detección de abandonos, sin ser una selección final.
+
+## Resultados anteriores de `min_samples_split`
 
 El criterio de prioridad ya respondido es reducir el sobreajuste. Para seguir comparando, conviene observar las brechas junto con el rendimiento de validación y no aceptar una reducción de sobreajuste que haga caer demasiado el Recall.
 
@@ -99,12 +109,12 @@ El criterio de prioridad ya respondido es reducir el sobreajuste. Para seguir co
 | 15 | 0,557 | 0,697 | 0,205 | 0,168 |
 | 20 | 0,567 | 0,709 | 0,156 | 0,129 |
 
-`min_samples_split=20` es el candidato provisional más alineado con la prioridad actual de brechas menores. Esta observación no equivale a una selección final: ambas comparaciones de hiperparámetros se hicieron variando un parámetro a la vez, por lo que falta comprobar el comportamiento conjunto.
+`min_samples_split=20` era el candidato provisional más alineado con la prioridad de brechas menores. La comparación posterior de `min_samples_leaf` mostró que reducir las brechas puede venir acompañado de una pérdida severa de Recall. Falta comprobar el comportamiento conjunto de los candidatos antes de elegir configuración.
 
 ## Preguntas abiertas para la siguiente sesión
 
-1. ¿Qué siguiente experimento ayuda más a reducir el sobreajuste: comparar `min_samples_leaf`, probar `class_weight` o estudiar el umbral? Elegir y variar una cosa a la vez, justificando el orden.
-2. ¿Se debe evaluar una pequeña combinación de los candidatos (`max_depth=15` con `min_samples_split=20`) junto con otras opciones cercanas, usando solo la validación cruzada?
+1. ¿Qué pequeña combinación de `max_depth`, `min_samples_split` y `min_samples_leaf` conviene comparar usando solo validación cruzada?
+2. ¿Probar `class_weight` o estudiar el umbral podría mejorar la detección de `churn=True` sin usar `X_test` para seleccionar?
 3. ¿Qué nivel de Recall de validación se considera aceptable al priorizar brechas más bajas?
 4. Una vez elegida la configuración con validación cruzada, ¿se puede congelar esa decisión y evaluar `X_test` una sola vez?
 
@@ -112,4 +122,4 @@ La pregunta 4 es una regla metodológica para el cierre: el conjunto de prueba d
 
 ## Prompt para retomar el trabajo
 
-> Retomemos el estudio de Random Forest desde la sección 61 de `randomforest.ipynb`. Lee `CONTEXTO_RANDOMFOREST.md` y este archivo. La prioridad acordada es reducir el sobreajuste, vigilando Recall y F1 para `churn=True`. `max_depth=15` y `min_samples_split=20` son candidatos provisionales, no una configuración final. Propón el siguiente experimento de validación cruzada sobre `X_train` sin usar `X_test` para seleccionar parámetros; explica por qué ese experimento sigue el objetivo y cómo compararemos las brechas con las métricas de validación.
+> Retomemos el estudio de Random Forest desde la sección 62 de `randomforest.ipynb`. Lee `CONTEXTO_RANDOMFOREST.md` y este archivo. La prioridad acordada es reducir el sobreajuste, vigilando Recall y F1 para `churn=True`. `max_depth=15`, `min_samples_split=20` y `min_samples_leaf=1` son candidatos provisionales, no una configuración final. Propón una pequeña comparación conjunta con validación cruzada sobre `X_train`, sin usar `X_test` para seleccionar parámetros; explica cómo comparar las brechas con las métricas de validación.

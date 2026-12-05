@@ -91,6 +91,7 @@ Las secciones 31–37 preparan `X`, `y`, la división train/test y las transform
 - **59.** Brecha de entrenamiento y validación para cada métrica de la validación cruzada.
 - **60.** Comparación de `max_depth` 5, 10, 15 y 20 mediante validación cruzada estratificada, mostrando promedios de entrenamiento/validación y sus brechas para seis métricas.
 - **61.** Comparación de `min_samples_split` 5, 10, 15 y 20, manteniendo `max_depth=15`, con validación cruzada estratificada. La tabla agrupa por entrenamiento promedio, validación promedio, desviación estándar de validación y brecha media; incluye Accuracy, Precision, Recall, F1-score y ROC-AUC.
+- **62.** Comparación de `min_samples_leaf` 1, 5, 10 y 20, manteniendo `n_estimators=100`, `max_depth=15` y `min_samples_split=20`. Se usan las mismas cinco particiones estratificadas sobre entrenamiento y se deja `X_test` reservado.
 
 Dimensiones esperadas antes de transformar, con el conjunto actual:
 
@@ -115,8 +116,8 @@ Al codificar, el número de columnas de `X` aumenta por las categorías de One-H
 
 ## Estado y cómo continuar
 
-- `randomforest.ipynb` conserva el análisis exploratorio y contiene las secciones 31–61 para preparar datos, entrenar y evaluar el pipeline Random Forest, comparar probabilidades, calcular ROC-AUC, ejecutar validación cruzada, revisar posible sobreajuste y comparar `max_depth` y `min_samples_split`.
-- Las secciones 31–61 deben ejecutarse en orden en Jupyter para obtener las salidas visibles en el notebook. La validación cruzada, el análisis de brechas y las comparaciones de hiperparámetros se comprobaron con el conjunto real; `X_test` no se usó para seleccionar estos parámetros.
+- `randomforest.ipynb` conserva el análisis exploratorio y contiene las secciones 31–62 para preparar datos, entrenar y evaluar el pipeline Random Forest, comparar probabilidades, calcular ROC-AUC, ejecutar validación cruzada, revisar posible sobreajuste y comparar `max_depth`, `min_samples_split` y `min_samples_leaf`.
+- Las secciones 31–62 deben ejecutarse en orden en Jupyter para obtener las salidas visibles en el notebook. La validación cruzada, el análisis de brechas y las comparaciones de hiperparámetros se comprobaron con el conjunto real; `X_test` no se usó para seleccionar estos parámetros.
 - Resultado de la línea base (100 árboles, sin ponderación de clases): matriz transformada `(2666, 69)`, exactitud **0,919**, y para `churn=True`: precisión **0,85**, recall **0,54**, F1 **0,66**. Matriz de confusión, filas reales y columnas predichas: `[[561, 9], [45, 52]]`.
 - Las probabilidades se obtienen con `predict_proba` para los 667 casos de prueba. La tabla `comparacion` incluye realidad, predicción, probabilidades de permanencia y abandono en porcentaje, y si acertó. Se muestran los primeros diez casos y los diez de mayor probabilidad de abandono.
 - En el conjunto de prueba, la probabilidad media de abandono fue **49,40 %** para quienes realmente abandonaron y **9,31 %** para quienes permanecieron. El Brier score fue **0,0644**.
@@ -164,11 +165,42 @@ Al codificar, el número de columnas de `X` aumenta por las categorías de One-H
 - En esta comparación, `min_samples_split=20` tiene las brechas medias más bajas para las cinco métricas y el mejor ROC-AUC promedio de validación (**0,913**), mientras que `min_samples_split=5` ofrece el mayor Recall (**0,583**) y F1-score (**0,720**) de validación. Hay un compromiso entre controlar la brecha y detectar más abandonos; no se selecciona definitivamente un valor ni se evalúa aún esta configuración en `X_test`.
 - El código de las secciones 60 y 61 usa `clone` para no modificar la configuración original de `pipeline_rf`. No se han ajustado todavía umbrales.
 
+### Tercera prueba: `min_samples_leaf`
+
+Con `n_estimators=100`, `max_depth=15` y `min_samples_split=20` fijos, se compararon `min_samples_leaf` 1, 5, 10 y 20 mediante las mismas cinco particiones estratificadas de `X_train` y `y_train`. La desviación estándar corresponde a las puntuaciones de validación entre folds; la brecha media es entrenamiento menos validación. Precision, Recall y F1-score corresponden a `churn=True`.
+
+| `min_samples_leaf` | Métrica | Entrenamiento promedio | Validación promedio | Desv. estándar validación | Brecha media |
+|---:|---|---:|---:|---:|---:|
+| 1 | Accuracy | 0,960 | 0,934 | 0,014 | 0,026 |
+| 1 | Precision | 0,997 | 0,962 | 0,031 | 0,036 |
+| 1 | Recall | 0,723 | 0,567 | 0,098 | 0,156 |
+| 1 | F1-score | 0,839 | 0,709 | 0,079 | 0,129 |
+| 1 | ROC-AUC | 0,991 | 0,913 | 0,006 | 0,077 |
+| 5 | Accuracy | 0,936 | 0,907 | 0,006 | 0,029 |
+| 5 | Precision | 0,991 | 0,933 | 0,061 | 0,059 |
+| 5 | Recall | 0,561 | 0,386 | 0,050 | 0,175 |
+| 5 | F1-score | 0,716 | 0,543 | 0,046 | 0,173 |
+| 5 | ROC-AUC | 0,977 | 0,904 | 0,011 | 0,073 |
+| 10 | Accuracy | 0,905 | 0,884 | 0,007 | 0,020 |
+| 10 | Precision | 0,987 | 0,967 | 0,050 | 0,020 |
+| 10 | Recall | 0,346 | 0,212 | 0,066 | 0,134 |
+| 10 | F1-score | 0,511 | 0,343 | 0,083 | 0,168 |
+| 10 | ROC-AUC | 0,967 | 0,904 | 0,017 | 0,062 |
+| 20 | Accuracy | 0,864 | 0,860 | 0,002 | 0,004 |
+| 20 | Precision | 0,993 | 0,960 | 0,089 | 0,033 |
+| 20 | Recall | 0,060 | 0,036 | 0,014 | 0,023 |
+| 20 | F1-score | 0,112 | 0,070 | 0,026 | 0,042 |
+| 20 | ROC-AUC | 0,943 | 0,895 | 0,010 | 0,048 |
+
+- `min_samples_leaf=20` presenta las brechas menores en Recall y F1, pero su Recall promedio de validación cae a **0,036**, por lo que detecta muy pocos abandonos.
+- `min_samples_leaf=1` obtiene los mejores promedios de validación en Accuracy (**0,934**), Recall (**0,567**), F1 (**0,709**) y ROC-AUC (**0,913**) entre los cuatro candidatos. Es el candidato más prometedor si se prioriza mantener la detección de abandono; todavía no es una elección final.
+- El experimento no usa `X_test`. La celda con el código de la sección 62 genera la tabla completa al ejecutarse en Jupyter.
+
 ## Punto de reanudación del estudio
 
-El trabajo queda documentado hasta la **sección 61** de `randomforest.ipynb`. La prioridad acordada para continuar es **reducir el sobreajuste**, vigilando que Recall y F1-score para `churn=True` no se deterioren demasiado.
+El trabajo queda documentado hasta la **sección 62** de `randomforest.ipynb`. La prioridad acordada es **reducir el sobreajuste**, vigilando que Recall y F1-score para `churn=True` no se deterioren demasiado.
 
-- `max_depth=15` sigue siendo una elección provisional basada en la primera comparación; `min_samples_split=20` es el candidato provisional de la segunda porque presentó las brechas más bajas. Ninguno se considera una selección final.
+- `max_depth=15` y `min_samples_split=20` siguen siendo candidatos provisionales. Para `min_samples_leaf`, el valor 1 conserva mejor el Recall y F1 de validación entre los valores probados, mientras que 20 reduce más las brechas a costa de un Recall muy bajo. Aún no hay una configuración final.
 - Las comparaciones se hicieron variando un hiperparámetro a la vez. Antes de fijar la configuración, conviene comprobar en validación cruzada el comportamiento conjunto de los candidatos y revisar el compromiso entre brecha y detección de abandonos.
 - Mantener `X_test` reservado durante cualquier selección. Cuando se acuerde la configuración final usando solo validación cruzada, evaluar el conjunto de prueba una sola vez y registrar sus métricas.
-- No se han ajustado `min_samples_leaf`, `class_weight` ni el umbral de clasificación. La elección del siguiente experimento queda pendiente; la guía de preguntas y prompts está en `PREGUNTAS_Y_PROMPTS_RANDOMFOREST.md`.
+- No se han ajustado `class_weight` ni el umbral de clasificación. La guía de preguntas y prompts está en `PREGUNTAS_Y_PROMPTS_RANDOMFOREST.md`.
