@@ -92,6 +92,7 @@ Las secciones 31–37 preparan `X`, `y`, la división train/test y las transform
 - **60.** Comparación de `max_depth` 5, 10, 15 y 20 mediante validación cruzada estratificada, mostrando promedios de entrenamiento/validación y sus brechas para seis métricas.
 - **61.** Comparación de `min_samples_split` 5, 10, 15 y 20, manteniendo `max_depth=15`, con validación cruzada estratificada. La tabla agrupa por entrenamiento promedio, validación promedio, desviación estándar de validación y brecha media; incluye Accuracy, Precision, Recall, F1-score y ROC-AUC.
 - **62.** Comparación de `min_samples_leaf` 1, 5, 10 y 20, manteniendo `n_estimators=100`, `max_depth=15` y `min_samples_split=20`. Se usan las mismas cinco particiones estratificadas sobre entrenamiento y se deja `X_test` reservado.
+- **63.** Comparación de `n_estimators` 50, 100, 150, 200 y 250, manteniendo `max_depth=15`, `min_samples_split=20` y `min_samples_leaf=1`. Se comparan los promedios de validación para Exactitud, Recall y F1 de `churn=True` en las mismas cinco particiones; `X_test` se mantiene reservado.
 
 Dimensiones esperadas antes de transformar, con el conjunto actual:
 
@@ -116,8 +117,8 @@ Al codificar, el número de columnas de `X` aumenta por las categorías de One-H
 
 ## Estado y cómo continuar
 
-- `randomforest.ipynb` conserva el análisis exploratorio y contiene las secciones 31–62 para preparar datos, entrenar y evaluar el pipeline Random Forest, comparar probabilidades, calcular ROC-AUC, ejecutar validación cruzada, revisar posible sobreajuste y comparar `max_depth`, `min_samples_split` y `min_samples_leaf`.
-- Las secciones 31–62 deben ejecutarse en orden en Jupyter para obtener las salidas visibles en el notebook. La validación cruzada, el análisis de brechas y las comparaciones de hiperparámetros se comprobaron con el conjunto real; `X_test` no se usó para seleccionar estos parámetros.
+- `randomforest.ipynb` conserva el análisis exploratorio y contiene las secciones 31–63 para preparar datos, entrenar y evaluar el pipeline Random Forest, comparar probabilidades, calcular ROC-AUC, ejecutar validación cruzada, revisar posible sobreajuste y comparar hiperparámetros.
+- Las secciones 31–63 deben ejecutarse en orden en Jupyter para obtener las salidas visibles en el notebook. La comparación de `n_estimators` se comprobó con los datos del proyecto usando validación cruzada sobre entrenamiento; `X_test` sigue reservado y no se usó para seleccionar el número de árboles.
 - Resultado de la línea base (100 árboles, sin ponderación de clases): matriz transformada `(2666, 69)`, exactitud **0,919**, y para `churn=True`: precisión **0,85**, recall **0,54**, F1 **0,66**. Matriz de confusión, filas reales y columnas predichas: `[[561, 9], [45, 52]]`.
 - Las probabilidades se obtienen con `predict_proba` para los 667 casos de prueba. La tabla `comparacion` incluye realidad, predicción, probabilidades de permanencia y abandono en porcentaje, y si acertó. Se muestran los primeros diez casos y los diez de mayor probabilidad de abandono.
 - En el conjunto de prueba, la probabilidad media de abandono fue **49,40 %** para quienes realmente abandonaron y **9,31 %** para quienes permanecieron. El Brier score fue **0,0644**.
@@ -196,11 +197,26 @@ Con `n_estimators=100`, `max_depth=15` y `min_samples_split=20` fijos, se compar
 - `min_samples_leaf=1` obtiene los mejores promedios de validación en Accuracy (**0,934**), Recall (**0,567**), F1 (**0,709**) y ROC-AUC (**0,913**) entre los cuatro candidatos. Es el candidato más prometedor si se prioriza mantener la detección de abandono; todavía no es una elección final.
 - El experimento no usa `X_test`. La celda con el código de la sección 62 genera la tabla completa al ejecutarse en Jupyter.
 
+### Cuarta prueba: `n_estimators`
+
+En la sección 63 se compararon 50, 100, 150, 200 y 250 árboles con `max_depth=15`, `min_samples_split=20` y `min_samples_leaf=1` fijos. Se utilizaron las mismas cinco particiones estratificadas sobre `X_train` y `y_train`; `X_test` permaneció reservado.
+
+| `n_estimators` | Exactitud validación | Recall abandono | F1 abandono |
+|---:|---:|---:|---:|
+| 50 | 0,931 | 0,560 | 0,697 |
+| 100 | 0,934 | 0,567 | 0,709 |
+| 150 | 0,933 | 0,560 | 0,702 |
+| 200 | 0,930 | 0,544 | 0,688 |
+| 250 | 0,929 | 0,539 | 0,684 |
+
+100 árboles obtuvo los mejores promedios de las tres métricas. Añadir más árboles no mejoró la validación en esta comparación; 50 quedó cerca, pero ligeramente por debajo. Por ahora, 100 es el candidato más conveniente, sin que esto constituya una selección final del resto de hiperparámetros.
+
 ## Punto de reanudación del estudio
 
-El trabajo queda documentado hasta la **sección 62** de `randomforest.ipynb`. La prioridad acordada es **reducir el sobreajuste**, vigilando que Recall y F1-score para `churn=True` no se deterioren demasiado.
+El trabajo queda documentado hasta la **sección 63** de `randomforest.ipynb`. La prioridad acordada es **reducir el sobreajuste**, vigilando que Recall y F1-score para `churn=True` no se deterioren demasiado.
 
 - `max_depth=15` y `min_samples_split=20` siguen siendo candidatos provisionales. Para `min_samples_leaf`, el valor 1 conserva mejor el Recall y F1 de validación entre los valores probados, mientras que 20 reduce más las brechas a costa de un Recall muy bajo. Aún no hay una configuración final.
 - Las comparaciones se hicieron variando un hiperparámetro a la vez. Antes de fijar la configuración, conviene comprobar en validación cruzada el comportamiento conjunto de los candidatos y revisar el compromiso entre brecha y detección de abandonos.
 - Mantener `X_test` reservado durante cualquier selección. Cuando se acuerde la configuración final usando solo validación cruzada, evaluar el conjunto de prueba una sola vez y registrar sus métricas.
+- La comparación de `n_estimators` favoreció 100 árboles frente a 50, 150, 200 y 250 en Exactitud, Recall y F1 medios de validación. Mantenerlo como candidato mientras se estudia la configuración conjunta, y evaluar `X_test` solo al final.
 - No se han ajustado `class_weight` ni el umbral de clasificación. La guía de preguntas y prompts está en `PREGUNTAS_Y_PROMPTS_RANDOMFOREST.md`.
