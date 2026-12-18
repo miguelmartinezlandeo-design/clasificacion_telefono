@@ -98,6 +98,36 @@ Los prompts de abajo están **reconstruidos a partir de las decisiones, el códi
 
 **Decisión y resultado:** `min_samples_leaf=20` redujo las brechas, pero el Recall de validación cayó a 0,036. `min_samples_leaf=1` obtuvo el mayor Accuracy (0,934), Recall (0,567), F1 (0,709) y ROC-AUC (0,913) de validación entre los candidatos. Por ahora es el candidato más prometedor para conservar la detección de abandonos, sin ser una selección final.
 
+### 10. Comparar el número de árboles
+
+**Pregunta guía:** ¿Aumentar el número de árboles mejora la exactitud y mantiene la detección de clientes que abandonan?
+
+**Prompt reconstruido:**
+
+> Compara `n_estimators` 50, 100, 150, 200 y 250. Mantén `max_depth=15`, `min_samples_split=20` y `min_samples_leaf=1` fijos, y usa las mismas cinco particiones estratificadas de `X_train` y `y_train`. Muestra los promedios de Exactitud, Recall y F1 para `churn=True` con código sencillo dividido en bloques. No uses `X_test` para elegir el número de árboles.
+
+**Decisión y resultado:** Con los demás parámetros fijados y cinco particiones de entrenamiento, 100 árboles obtuvo la mayor Exactitud (0,934), Recall (0,567) y F1 (0,709) medios. Probar más árboles no mejoró estos resultados; 100 queda como candidato provisional. `X_test` no se utilizó.
+
+### 11. Comparar `max_features`
+
+**Pregunta guía:** ¿Cuántas variables conviene considerar en cada división del árbol para mejorar la clasificación sin perder la detección de `churn=True`?
+
+**Prompt reconstruido:**
+
+> Compara `max_features` con `sqrt`, `log2`, `0.5` y `None`. Mantén fijos `n_estimators=100`, `max_depth=15`, `min_samples_split=20` y `min_samples_leaf=1`. Usa las mismas cinco particiones estratificadas de `X_train` y `y_train`, y presenta el promedio y la desviación estándar de Exactitud, Precision, Recall y F1 para `churn=True`. Explica que `max_features` determina cuántas variables se consideran en cada división y no uses `X_test` para seleccionar.
+
+**Decisión y resultado:** `0.5` y `None` obtuvieron Exactitud media de 0,950 y Recall/F1 muy similares. `0.5` tuvo un F1 ligeramente mayor; `None`, un Recall ligeramente mayor. Se conservan como candidatos, sin afirmar significancia estadística formal y sin usar `X_test`.
+
+### 12. Entrenar y evaluar el pipeline con los parámetros elegidos
+
+**Pregunta guía:** ¿Cómo se comporta el Random Forest final en los datos de entrenamiento y en los datos de prueba?
+
+**Prompt reconstruido:**
+
+> Crea un pipeline Random Forest con `n_estimators=100`, `max_depth=15`, `min_samples_split=20`, `min_samples_leaf=1` y `max_features=0.5`. Ajusta con `X_train` y `y_train`, genera predicciones para entrenamiento y prueba, muestra una vista de diez valores reales y predichos en prueba y calcula `accuracy_score` para ambos conjuntos. Mantén el código sencillo y termina el análisis en esas dos puntuaciones.
+
+**Decisión y resultado:** El pipeline obtuvo Accuracy **0,973** en entrenamiento y **0,940** en prueba. La evaluación reportada se limita a esas dos puntuaciones.
+
 ## Resultados anteriores de `min_samples_split`
 
 El criterio de prioridad ya respondido es reducir el sobreajuste. Para seguir comparando, conviene observar las brechas junto con el rendimiento de validación y no aceptar una reducción de sobreajuste que haga caer demasiado el Recall.
@@ -122,4 +152,4 @@ La pregunta 4 es una regla metodológica para el cierre: el conjunto de prueba d
 
 ## Prompt para retomar el trabajo
 
-> Retomemos el estudio de Random Forest desde la sección 62 de `randomforest.ipynb`. Lee `CONTEXTO_RANDOMFOREST.md` y este archivo. La prioridad acordada es reducir el sobreajuste, vigilando Recall y F1 para `churn=True`. `max_depth=15`, `min_samples_split=20` y `min_samples_leaf=1` son candidatos provisionales, no una configuración final. Propón una pequeña comparación conjunta con validación cruzada sobre `X_train`, sin usar `X_test` para seleccionar parámetros; explica cómo comparar las brechas con las métricas de validación.
+> Retomemos el estudio de Random Forest después de la sección 65 de `randomforest.ipynb`. Lee `CONTEXTO_RANDOMFOREST.md` y este archivo. El pipeline con `n_estimators=100`, `max_depth=15`, `min_samples_split=20`, `min_samples_leaf=1` y `max_features=0.5` obtuvo Accuracy 0,973 en entrenamiento y 0,940 en prueba. `X_test` ya se usó para esta evaluación; no lo uses para reajustar los parámetros.
