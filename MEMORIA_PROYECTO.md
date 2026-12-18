@@ -17,7 +17,23 @@ Este archivo sirve para retomar el proyecto en futuras conversaciones de Codex. 
 
 ClienteAlerta es una aplicación web para una demostración de riesgo general de abandono de clientes de telefonía. Usa el pipeline Random Forest serializado en random_forest_churn.joblib.
 
-El modelo recibe 14 variables de servicio. Los datos personales no se envían al modelo. Los niveles actuales son bajo <30 %, medio 30–70 % y alto >70 %. Esos cortes son provisionales. El modelo no predice en qué semana o mes ocurrirá una baja.
+El modelo recibe 14 variables de servicio. Los datos personales no se envían al modelo. Los umbrales definitivos son bajo <30 %, medio 30–70 % (ambos incluidos) y alto >70 %, con cortes 0.30 y 0.70. El modelo no predice en qué semana o mes ocurrirá una baja.
+
+## Estado de Clean Architecture — Fase 1
+
+- Fase 0 creó la suite inicial de referencia con pytest. La base de datos real no se utiliza en pruebas de escritura.
+- Fase 1 creó `app/domain/` de forma independiente, sin conectarlo todavía con `main.py` ni con FastAPI.
+- Entidades: `Customer`, `ServiceSnapshot`, `AnalysisRun` y `Prediction`.
+- Objetos de valor: `CustomerStatus`, `RiskProbability` y `RiskLevel`.
+- Excepción: `DomainError`.
+- `RiskLevel.from_probability` es el único clasificador de los umbrales. `AnalysisRun` acepta únicamente los cortes 0.30/0.70 y el horizonte `general`.
+- `ServiceSnapshot` representa las 14 variables en el orden del contrato actual; no incluye datos personales.
+- `Customer` mantiene coherencia entre `status` y `churn_date`, e incluye `risk_stale` como estado de vigencia de la puntuación.
+- Los módulos del Domain solo usan tipos y bibliotecas estándar; no importan FastAPI, SQLite, Pandas, Scikit-learn ni Joblib.
+- `tests/conftest.py` importa el backend de forma diferida para que `pytest -v tests/unit/domain` no cargue el modelo Random Forest ni acceda a SQLite.
+- Verificación: 23 pruebas del Domain superadas; suite completa: 46 superadas, 0 fallidas. Las pruebas de integración escriben en bases temporales.
+- En esta fase no se modificaron `app/main.py`, `app/database.py`, el `.joblib`, el esquema ni los datos SQLite, los endpoints o el frontend. No se hicieron commits, pushes ni merges.
+- No se ha comenzado Application. El punto actual es detenerse después del Domain y esperar aprobación explícita antes de iniciar la siguiente fase.
 
 ## Estado actual de la aplicación
 
@@ -81,9 +97,9 @@ Se acordaron e implementaron estos flujos en la vista de Estadísticas, conserva
 
 ## Próximos pasos
 
-- Abrir la aplicación y revisar visualmente la búsqueda, los estados vacíos, la edición en línea y las confirmaciones de borrado.
-- Si se detectan detalles de interacción o presentación, corregirlos conservando la estructura actual.
-- No volver a preguntar al usuario decisiones ya registradas aquí. Si aparece una decisión de producto imprescindible no cubierta, preguntarla individualmente con alternativas.
+- Esperar aprobación explícita del usuario antes de comenzar la Fase 2 (Application).
+- Mantener el Domain independiente durante las próximas fases y conservar las 46 pruebas como referencia.
+- La carga visual del frontend en navegador no se volvió a validar en la Fase 1; tratarla como una revisión aparte si el usuario la retoma.
 
 ## Ejecutar en Ubuntu/WSL
 

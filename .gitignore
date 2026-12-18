@@ -2,3 +2,5 @@
 output.png
 output1.png
 app/data/*.db
+__pycache__/
+.pytest_cache/

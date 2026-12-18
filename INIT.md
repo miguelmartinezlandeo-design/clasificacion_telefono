@@ -18,7 +18,7 @@ Aplicación web de demostración para explorar el riesgo general de abandono de 
 
 El artefacto random_forest_churn.joblib recibe 14 variables: antigüedad de cuenta, mensajes de buzón de voz, minutos y llamadas de día/tarde/noche/internacionales, llamadas al servicio al cliente, código de estado y dos indicadores de plan. Los datos personales no se pasan al pipeline.
 
-Los niveles iniciales son bajo <30 %, medio 30–70 % y alto >70 %. Los umbrales son configurables y no están calibrados para otra compañía. El modelo clasifica riesgo general, sin horizonte ni fecha prevista.
+Los niveles definitivos son bajo <30 %, medio 30–70 % (ambos incluidos) y alto >70 %. Los umbrales son 0.30 y 0.70. El modelo clasifica riesgo general, sin horizonte ni fecha prevista.
 
 ## Persistencia SQLite
 
@@ -57,3 +57,13 @@ La tabla customers mantiene risk_stale para indicar una ficha activa reactivada 
 Desde Ubuntu/WSL, en la carpeta del proyecto, activa el entorno virtual, instala app/requirements.txt y ejecuta: uvicorn app.main:app --reload --host 127.0.0.1 --port 8000. Abre http://127.0.0.1:8000.
 
 La base local no se debe exponer a Internet ni alimentar con datos reales de clientes. Para un despliegue público harían falta autenticación, controles de acceso, protección de datos y validación del modelo con datos propios.
+
+## Estado de arquitectura
+
+- Fase 0 completada: suite de referencia con pytest; las pruebas de escritura usan bases SQLite temporales.
+- Fase 1 completada: creado `app/domain/` con `Customer`, `ServiceSnapshot`, `AnalysisRun`, `Prediction`, `CustomerStatus`, `RiskProbability`, `RiskLevel` y `DomainError`.
+- `RiskLevel` es el único lugar que clasifica probabilidades. `AnalysisRun` fija los cortes definitivos en 0.30 y 0.70 y el horizonte en `general`.
+- El Domain no importa FastAPI, SQLite, Pandas, Scikit-learn ni Joblib. Aún no está conectado a la aplicación de producción.
+- Pruebas: 23 pruebas del Domain y 46 en la suite completa, todas superadas. Las pruebas aisladas del Domain no cargan el modelo ni usan la base real.
+- `main.py`, `database.py`, el modelo, el esquema SQLite, los datos, los endpoints y el frontend no se modificaron durante la Fase 1.
+- El trabajo queda detenido al finalizar el Domain. La siguiente fase propuesta es Application; no comenzarla hasta recibir aprobación explícita.
