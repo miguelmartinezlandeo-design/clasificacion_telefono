@@ -27,6 +27,7 @@ jobs:
           import datetime
           import json
           import os
+          import urllib.error
           import urllib.request
 
           repo = os.environ["REPO"]
@@ -48,8 +49,8 @@ jobs:
                   return json.loads(r.read().decode("utf-8"))
 
           def summarize_with_ai(pr_title, pr_body, files_data, reviews_data, comments_data):
+              files_list = ", ".join(f["filename"] for f in files_data) or "Ninguno"
               if not openai_key:
-                  files_list = ", ".join(f["filename"] for f in files_data) or "Ninguno"
                   return f"- **Archivos tocados:** {files_list}\n- *(Configura `OPENAI_API_KEY` para resumen automático con IA)*"
 
               files_text = "\n".join(
@@ -90,9 +91,15 @@ jobs:
                   },
                   method="POST"
               )
-              with urllib.request.urlopen(req, timeout=60) as resp:
-                  data = json.loads(resp.read().decode("utf-8"))
-                  return data["choices"][0]["message"]["content"].strip()
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as resp:
+                      data = json.loads(resp.read().decode("utf-8"))
+                      return data["choices"][0]["message"]["content"].strip()
+              except urllib.error.HTTPError as error:
+                  if error.code != 401:
+                      raise
+                  print("::warning::OpenAI rechazó OPENAI_API_KEY (HTTP 401); actualiza el secreto para recuperar los resúmenes con IA.")
+                  return f"- **Archivos tocados:** {files_list}\n- *(OpenAI rechazó `OPENAI_API_KEY`; actualiza el secreto para resumen automático con IA)*"
 
           prs = gh_get(f"https://api.github.com/repos/{repo}/pulls?state=open&per_page=50")
 
