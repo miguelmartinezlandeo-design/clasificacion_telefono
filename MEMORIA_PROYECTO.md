@@ -19,21 +19,48 @@ ClienteAlerta es una aplicación web para una demostración de riesgo general de
 
 El modelo recibe 14 variables de servicio. Los datos personales no se envían al modelo. Los umbrales definitivos son bajo <30 %, medio 30–70 % (ambos incluidos) y alto >70 %, con cortes 0.30 y 0.70. El modelo no predice en qué semana o mes ocurrirá una baja.
 
-## Estado de Clean Architecture — Fase 1
+## Estado de Clean Architecture — Fases 0 a 2.4 y organización
 
-- Fase 0 creó la suite inicial de referencia con pytest. La base de datos real no se utiliza en pruebas de escritura.
-- Fase 1 creó `app/domain/` de forma independiente, sin conectarlo todavía con `main.py` ni con FastAPI.
+### Fase 0 — pruebas de referencia
+
+- Suite pytest inicial para reglas de producción, contrato del modelo y API.
+- Las pruebas de escritura usan bases SQLite temporales; no deben modificar `app/data/clientealerta_demo.db`.
+- `tests/conftest.py` retrasa la carga de backend en pruebas que no la necesitan.
+
+### Fase 1 — Domain
+
 - Entidades: `Customer`, `ServiceSnapshot`, `AnalysisRun` y `Prediction`.
-- Objetos de valor: `CustomerStatus`, `RiskProbability` y `RiskLevel`.
-- Excepción: `DomainError`.
-- `RiskLevel.from_probability` es el único clasificador de los umbrales. `AnalysisRun` acepta únicamente los cortes 0.30/0.70 y el horizonte `general`.
-- `ServiceSnapshot` representa las 14 variables en el orden del contrato actual; no incluye datos personales.
-- `Customer` mantiene coherencia entre `status` y `churn_date`, e incluye `risk_stale` como estado de vigencia de la puntuación.
-- Los módulos del Domain solo usan tipos y bibliotecas estándar; no importan FastAPI, SQLite, Pandas, Scikit-learn ni Joblib.
-- `tests/conftest.py` importa el backend de forma diferida para que `pytest -v tests/unit/domain` no cargue el modelo Random Forest ni acceda a SQLite.
-- Verificación: 23 pruebas del Domain superadas; suite completa: 46 superadas, 0 fallidas. Las pruebas de integración escriben en bases temporales.
-- En esta fase no se modificaron `app/main.py`, `app/database.py`, el `.joblib`, el esquema ni los datos SQLite, los endpoints o el frontend. No se hicieron commits, pushes ni merges.
-- No se ha comenzado Application. El punto actual es detenerse después del Domain y esperar aprobación explícita antes de iniciar la siguiente fase.
+- Objetos de valor: `CustomerStatus`, `RiskProbability` y `RiskLevel`; excepción `DomainError`.
+- `RiskLevel.from_probability` es el único clasificador: bajo <0.30, medio 0.30–0.70 inclusive, alto >0.70. `AnalysisRun` admite esos cortes y el horizonte `general`.
+- `ServiceSnapshot` contiene las 14 variables del modelo y no datos personales. `Customer` valida coherencia entre estado y fecha de baja e incluye `risk_stale`.
+- Domain solo depende de tipos y bibliotecas estándar; no importa frameworks ni infraestructura.
+- Guía de Domain: `app/domain/README.md`.
+
+### Fase 2.1 — DTO y Ports
+
+- DTO en `app/application/dto.py` separan entradas/salidas, mantienen aparte identidad y variables predictivas y reutilizan los tipos Domain.
+- Ports en `app/application/ports/`: `CustomerRepository`, `AnalysisRepository`, `Predictor`, `TabularFileReader` y `UnitOfWork`, definidos con `Protocol` y sin implementaciones concretas.
+- `CustomerSearchResultDTO` lleva coincidencias y métricas de búsqueda. `CustomerDetailDTO` también contiene historial de predicciones.
+- `app/application/exceptions.py` define `CustomerNotFoundError`, sin dependencia de HTTP.
+- Guías de auditoría: `app/application/README.md` para DTO/excepciones y `app/application/ports/README.md` para los contratos.
+
+### Fases 2.2 a 2.4 — casos de uso
+
+- Application contiene casos de consulta, análisis/predicción y gestión de clientes. Los grupos están en `app/application/use_cases/customer_queries/`, `customer_analysis/` y `customer_management/`.
+- Consultas: `GetCustomerSummary`, `SearchCustomers` y `GetCustomerDetail`.
+- Análisis: `AnalyzeCustomers`, `PreviewRisk` y `RecalculateRisk`. El análisis recibe filas preparadas, utiliza solo las 14 variables en el Predictor y coordina persistencia con UnitOfWork cuando corresponde.
+- Gestión: `UpdateCustomer`, `ChangeCustomerStatus` y `DeleteCustomer`. La actualización conserva el historial y recalcula cuando cambia el servicio según las reglas actuales; la eliminación solicita borrado físico al repositorio.
+- En `customer_analysis/` están además `analyze_customers_support.py` y `analysis_persistence.py`. En `customer_management/` están `customer_update_support.py` y `customer_service_update.py`.
+- Los antiguos módulos de reexportación de la raíz se eliminaron. Importar los casos desde el subpaquete funcional; `use_cases/__init__.py` sigue reexportando los tres casos de consulta.
+- Las guías vigentes son `app/application/README.md` (DTO y errores), `app/application/ports/README.md` y `app/application/use_cases/README.md`.
+- Última suite completa ejecutada después de la reorganización: `python -m pytest -v`, **142 pasadas y 0 fallidas**. También pasaron la comprobación explícita de imports y `git diff --check`.
+- No se modificaron `app/main.py`, `app/database.py`, el modelo, el esquema ni los datos SQLite, endpoints o frontend como parte de esta reorganización. No se realizaron commits, pushes ni merges.
+
+### Estado y punto de partida para la próxima sesión
+
+- Antes de continuar, leer `MEMORIA_PROYECTO.md`, `INIT.md` y, según el tema, las guías `app/domain/README.md`, `app/application/README.md`, `app/application/ports/README.md` y `app/application/use_cases/README.md`.
+- La referencia actual de pruebas es la suite completa de 142 pruebas aprobadas. Las pruebas de escritura no deben usar la base SQLite real.
+- Los casos de uso están creados, pero no se deben dar por conectados a la API ni a adaptadores SQLite concretos. Acordar el siguiente objetivo y revisar el estado real antes de programar.
 
 ## Estado actual de la aplicación
 
@@ -97,9 +124,10 @@ Se acordaron e implementaron estos flujos en la vista de Estadísticas, conserva
 
 ## Próximos pasos
 
-- Esperar aprobación explícita del usuario antes de comenzar la Fase 2 (Application).
-- Mantener el Domain independiente durante las próximas fases y conservar las 46 pruebas como referencia.
-- La carga visual del frontend en navegador no se volvió a validar en la Fase 1; tratarla como una revisión aparte si el usuario la retoma.
+- Próxima sesión: revisar esta memoria y `INIT.md`, luego acordar el siguiente objetivo concreto.
+- Mantener Domain independiente y conservar las 142 pruebas como referencia.
+- La web de producción sigue en `app/main.py` y `app/database.py`; los casos nuevos de Clean Architecture aún no están conectados a esas rutas ni sustituyen la persistencia existente.
+- La carga visual del frontend es un tema separado si el usuario lo retoma.
 
 ## Ejecutar en Ubuntu/WSL
 

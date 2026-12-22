@@ -63,7 +63,11 @@ La base local no se debe exponer a Internet ni alimentar con datos reales de cli
 - Fase 0 completada: suite de referencia con pytest; las pruebas de escritura usan bases SQLite temporales.
 - Fase 1 completada: creado `app/domain/` con `Customer`, `ServiceSnapshot`, `AnalysisRun`, `Prediction`, `CustomerStatus`, `RiskProbability`, `RiskLevel` y `DomainError`.
 - `RiskLevel` es el único lugar que clasifica probabilidades. `AnalysisRun` fija los cortes definitivos en 0.30 y 0.70 y el horizonte en `general`.
-- El Domain no importa FastAPI, SQLite, Pandas, Scikit-learn ni Joblib. Aún no está conectado a la aplicación de producción.
-- Pruebas: 23 pruebas del Domain y 46 en la suite completa, todas superadas. Las pruebas aisladas del Domain no cargan el modelo ni usan la base real.
-- `main.py`, `database.py`, el modelo, el esquema SQLite, los datos, los endpoints y el frontend no se modificaron durante la Fase 1.
-- El trabajo queda detenido al finalizar el Domain. La siguiente fase propuesta es Application; no comenzarla hasta recibir aprobación explícita.
+- Fase 2.1 completada: DTO en `app/application/dto.py`, contratos `Protocol` en `app/application/ports/` y `CustomerNotFoundError` en `app/application/exceptions.py`.
+- Fase 2 completada en Application: DTO, errores, cinco Ports y casos de uso para consulta, análisis/predicción y gestión de clientes. Las implementaciones están agrupadas en `customer_queries/`, `customer_analysis/` y `customer_management/` dentro de `app/application/use_cases/`.
+- Guías de auditoría: `app/domain/README.md`, `app/application/README.md`, `app/application/ports/README.md` y `app/application/use_cases/README.md`.
+- Domain y Application no importan FastAPI/SQLite/Pandas/Scikit-learn/Joblib en sus módulos de dominio, contratos y casos de uso. La nueva arquitectura aún no está conectada a producción ni cuenta con adaptadores concretos.
+- Estado actual: 142 pruebas superadas y 0 fallidas en la suite completa. Las pruebas usan dobles o bases temporales según corresponda; no deben modificar la base real.
+- Los módulos raíz de compatibilidad de `use_cases` se eliminaron. Los consumidores deben importar desde las carpetas funcionales. `use_cases/__init__.py` conserva las reexportaciones de los tres casos de consulta.
+- `main.py`, `database.py`, el modelo, el esquema y los datos SQLite, endpoints y frontend no se cambiaron en la reorganización de casos de uso.
+- **Punto de partida siguiente:** leer `MEMORIA_PROYECTO.md` y las guías Markdown de Domain/Application. La siguiente fase requiere acordar qué se quiere conectar o implementar; revisar primero los contratos actuales. No asumir que Application ya está conectada a producción ni modificar infraestructura sin instrucción.

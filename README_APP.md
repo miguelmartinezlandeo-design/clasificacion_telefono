@@ -27,7 +27,7 @@ El pipeline guardado requiere 14 campos: `account length`, `number vmail message
 
 Las categorías de plan aceptan `yes/no` o `sí/no`; se normalizan al formato que espera el modelo. El resto de los campos debe contener valores numéricos no negativos.
 
-Los niveles iniciales se asignan con puntuaciones de `predict_proba`: bajo <30 %, medio 30–70 % y alto >70 %. Esos cortes son provisionales. El modelo clasifica riesgo general y no predice la fecha ni el plazo de abandono. Fue entrenado con datos de otra compañía, así que los resultados sirven como demostración y requieren validación con datos propios.
+Los niveles se asignan con puntuaciones de `predict_proba`: bajo <30 %, medio 30–70 % (incluidos ambos extremos) y alto >70 %. Los cortes definitivos son 0.30 y 0.70. El modelo clasifica riesgo general y no predice la fecha ni el plazo de abandono. Fue entrenado con datos de otra compañía, así que los resultados sirven como demostración y requieren validación con datos propios.
 
 ## Uso seguro
 

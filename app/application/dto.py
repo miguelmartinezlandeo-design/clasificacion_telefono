@@ -76,6 +76,15 @@ class AnalyzeCustomersDTO:
 
 
 @dataclass(frozen=True)
+class PreviewRiskRequestDTO:
+    """Solicitud para probar un riesgo con el servicio y estado propuestos."""
+
+    customer_id: int
+    service: ServiceFeaturesDTO
+    proposed_status: CustomerStatus
+
+
+@dataclass(frozen=True)
 class PredictorMetadataDTO:
     """Identificación del artefacto y la versión usados para inferir."""
 
@@ -154,6 +163,34 @@ class CustomerRiskResultDTO:
     probability: RiskProbability
     level: RiskLevel
     customer_id: int | None = None
+
+
+@dataclass(frozen=True)
+class RiskAssessmentDTO:
+    """Riesgo calculado o ausencia de riesgo, con enlaces persistentes opcionales."""
+
+    customer_id: int
+    probability: RiskProbability | None
+    level: RiskLevel | None
+    analysis_id: int | None = None
+    snapshot_id: int | None = None
+
+    def __post_init__(self) -> None:
+        # La probabilidad y el nivel siempre aparecen juntos o ambos quedan vacíos.
+        if (self.probability is None) != (self.level is None):
+            raise ValueError("La probabilidad y el nivel deben indicarse juntos.")
+
+        # Una ausencia de riesgo no puede apuntar a una predicción persistida.
+        if self.probability is None and (
+            self.analysis_id is not None or self.snapshot_id is not None
+        ):
+            raise ValueError("Sin predicción no se pueden indicar sus identificadores.")
+
+        # El Domain confirma que el nivel corresponde con la probabilidad.
+        if self.probability is not None:
+            expected_level = RiskLevel.from_probability(self.probability)
+            if self.level is not expected_level:
+                raise ValueError("El nivel no corresponde con la probabilidad.")
 
 
 @dataclass(frozen=True)
