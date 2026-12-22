@@ -152,4 +152,4 @@ La pregunta 4 es una regla metodológica para el cierre: el conjunto de prueba d
 
 ## Prompt para retomar el trabajo
 
-> Retomemos el estudio de Random Forest después de la sección 65 de `randomforest.ipynb`. Lee `CONTEXTO_RANDOMFOREST.md` y este archivo. El pipeline con `n_estimators=100`, `max_depth=15`, `min_samples_split=20`, `min_samples_leaf=1` y `max_features=0.5` obtuvo Accuracy 0,973 en entrenamiento y 0,940 en prueba. `X_test` ya se usó para esta evaluación; no lo uses para reajustar los parámetros.
+> Retomemos el estudio de Random Forest después de la sección 75 de `randomforest.ipynb`. Lee `CONTEXTO_RANDOMFOREST.md` y este archivo. `X_test` ya se utilizó para la evaluación final; no lo reutilices para ajustar el modelo. Basa los próximos experimentos en validación cruzada sobre `X_train`.
