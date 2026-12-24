@@ -3,7 +3,13 @@
 from app.application.use_cases.customer_queries import (
     GetCustomerDetail,
     GetCustomerSummary,
+    ListCustomersByRisk,
     SearchCustomers,
 )
 
-__all__ = ["GetCustomerDetail", "GetCustomerSummary", "SearchCustomers"]
+__all__ = [
+    "GetCustomerDetail",
+    "GetCustomerSummary",
+    "ListCustomersByRisk",
+    "SearchCustomers",
+]

@@ -21,7 +21,7 @@ use_cases/
 
 ### Análisis: `customer_analysis/`
 
-- `analyze_customers.py`: coordina análisis manuales y filas ya normalizadas de archivos. Solo envía las 14 variables de servicio al predictor; cuando corresponde, guarda fichas, capturas, ejecuciones y predicciones dentro de una transacción.
+- `analyze_customers.py`: coordina análisis manuales y filas ya normalizadas de archivos. Primero valida las reglas de negocio de todas las filas, incluso las que tienen identidad incompleta; después comprueba con `Predictor.validate_features` la compatibilidad con el modelo de las filas activas. Solo cuando todo el lote es válido llama a `predict_many`, enviando exclusivamente las 14 variables de servicio. Cuando corresponde, guarda fichas, capturas, ejecuciones y predicciones dentro de una transacción.
 - `analyze_customers_support.py`: contiene normalización de perfiles, validación de lotes y resolución de coincidencias.
 - `analysis_persistence.py`: concentra el guardado transaccional del análisis.
 - `preview_risk.py` (`PreviewRisk`): calcula una puntuación provisional sin guardar cambios.
@@ -53,4 +53,4 @@ Los módulos de compatibilidad que antes estaban directamente en `use_cases/` se
 
 ## Límites y pruebas
 
-Los casos dependen de DTO, Ports y Domain. No importan FastAPI, SQLite, Pandas, Scikit-learn ni Joblib. Las pruebas unitarias de Application usan dobles en memoria; las pruebas de integración pueden preparar SQLite temporal. La suite verificada tras la última reorganización tuvo 142 pruebas aprobadas.
+Los casos dependen de DTO, Ports y Domain. No importan FastAPI, SQLite, Pandas, Scikit-learn ni Joblib. Las pruebas unitarias de Application usan dobles en memoria; las pruebas de integración pueden preparar SQLite temporal. En la última verificación completa del proyecto se aprobaron 212 pruebas.

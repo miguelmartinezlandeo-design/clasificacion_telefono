@@ -1,10 +1,18 @@
 """Caso de uso que coordina análisis, validación y persistencia de clientes."""
 
+from dataclasses import asdict, replace
 from typing import Sequence
 
-from app.application.dto import AnalysisResultDTO, AnalyzeCustomersDTO, CustomerRiskResultDTO, RiskCountDTO
+from app.application.dto import (
+    AnalysisResultDTO,
+    AnalyzeCustomersDTO,
+    CustomerAnalysisInputDTO,
+    CustomerProfileDTO,
+    CustomerRiskResultDTO,
+    RiskCountDTO,
+)
 from app.application.exceptions import InvalidAnalysisInputError, PredictionFailedError
-from app.application.ports.predictor import Predictor
+from app.application.ports.predictor import Predictor, PredictorInputError
 from app.application.ports.unit_of_work import UnitOfWork
 from app.application.use_cases.customer_analysis.analysis_persistence import AnalysisPersistence
 from app.application.use_cases.customer_analysis.analyze_customers_support import (
@@ -13,6 +21,9 @@ from app.application.use_cases.customer_analysis.analyze_customers_support impor
     identity_is_complete,
     normalize_profile,
 )
+from app.domain.entities.customer import Customer
+from app.domain.entities.service_snapshot import ServiceSnapshot
+from app.domain.exceptions import DomainError
 from app.domain.value_objects.customer_status import CustomerStatus
 from app.domain.value_objects.risk_level import RiskLevel
 from app.domain.value_objects.risk_probability import RiskProbability
@@ -30,20 +41,25 @@ class AnalyzeCustomers:
         if not request.records:
             raise InvalidAnalysisInputError("El análisis debe contener al menos una fila.")
 
-        profiles = tuple(normalize_profile(record.profile) for record in request.records)
+        # Validamos y normalizamos todas las filas antes de llamar al predictor.
+        request, profiles = self._prevalidate(request)
+        persistable_indexes = tuple(
+            index for index, profile in enumerate(profiles) if identity_is_complete(profile)
+        )
+        if persistable_indexes:
+            # También se comprueban duplicados locales antes de cualquier predicción.
+            BatchValidator.validate(request, profiles, persistable_indexes)
+
         active_indexes = tuple(
             index
             for index, profile in enumerate(profiles)
             if profile.status is CustomerStatus.ACTIVE
         )
+        self._validate_model_compatibility(request, active_indexes)
         probabilities, levels = self._predict(request, active_indexes)
-        persistable_indexes = tuple(
-            index for index, profile in enumerate(profiles) if identity_is_complete(profile)
-        )
 
         persistence = PersistenceResult(customer_ids={}, snapshot_ids={})
         if persistable_indexes:
-            BatchValidator.validate(request, profiles, persistable_indexes)
             persistence = self._persistence.execute(
                 request, profiles, persistable_indexes, active_indexes, probabilities, levels
             )
@@ -56,6 +72,61 @@ class AnalyzeCustomers:
             len(profiles) - len(persistable_indexes),
             bool(persistable_indexes),
             persistence,
+        )
+
+    @staticmethod
+    def _prevalidate(
+        request: AnalyzeCustomersDTO,
+    ) -> tuple[AnalyzeCustomersDTO, tuple[CustomerProfileDTO, ...]]:
+        """Valida perfiles y servicio de todo el lote sin abrir una transacción."""
+        records: list[CustomerAnalysisInputDTO] = []
+        profiles: list[CustomerProfileDTO] = []
+
+        for record in request.records:
+            try:
+                profile = normalize_profile(record.profile)
+                Customer.validate_status_and_churn_date(
+                    profile.status,
+                    profile.churn_date,
+                )
+
+                # El modelo usa códigos en mayúsculas; canonizamos antes de validarlos.
+                service = record.service
+                if isinstance(service.state, str):
+                    service = replace(service, state=service.state.strip().upper())
+
+                # Se reutilizan las reglas de Domain sin crear una captura ficticia.
+                ServiceSnapshot.validate_service_features(**asdict(service))
+            except DomainError as error:
+                raise AnalyzeCustomers._invalid_row(record, error) from error
+            except InvalidAnalysisInputError as error:
+                # normalize_profile valida el tipo de CustomerStatus.
+                raise InvalidAnalysisInputError(
+                    f"Fila {record.row_number}: {error}",
+                    context={
+                        "row_number": record.row_number,
+                        **error.context,
+                        "field": error.context.get("field", "status"),
+                    },
+                ) from error
+
+            profiles.append(profile)
+            records.append(replace(record, profile=profile, service=service))
+
+        return replace(request, records=tuple(records)), tuple(profiles)
+
+    @staticmethod
+    def _invalid_row(
+        record: CustomerAnalysisInputDTO,
+        error: DomainError,
+    ) -> InvalidAnalysisInputError:
+        """Traduce el error de Domain al contexto de la fila del archivo/lote."""
+        context: dict[str, object] = {"row_number": record.row_number}
+        if error.field is not None:
+            context["field"] = error.field
+        return InvalidAnalysisInputError(
+            f"Fila {record.row_number}: {error}",
+            context=context,
         )
 
     def _predict(
@@ -87,6 +158,22 @@ class AnalyzeCustomers:
                 "No se pudo calcular el riesgo de los clientes activos."
             ) from error
         return probabilities, levels
+
+    def _validate_model_compatibility(
+        self,
+        request: AnalyzeCustomersDTO,
+        active_indexes: tuple[int, ...],
+    ) -> None:
+        """Comprueba compatibilidad solo en filas que recibirán una predicción."""
+        for index in active_indexes:
+            record = request.records[index]
+            try:
+                self._predictor.validate_features(record.service)
+            except PredictorInputError as error:
+                raise InvalidAnalysisInputError(
+                    f"Fila {record.row_number}: {error}",
+                    context={"row_number": record.row_number, "field": error.field},
+                ) from error
 
     @staticmethod
     def _build_result(

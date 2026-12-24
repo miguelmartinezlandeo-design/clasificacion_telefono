@@ -157,6 +157,43 @@ def test_captura_rechaza_planes_fuera_de_yes_no():
         )
 
 
+def test_domain_acepta_estado_geografico_no_vacio_sin_conocer_modelo():
+    ServiceSnapshot.validate_service_features(
+        account_length=120,
+        number_vmail_messages=12,
+        total_day_minutes=180.5,
+        total_day_calls=90,
+        total_eve_minutes=200.0,
+        total_eve_calls=100,
+        total_night_minutes=210.0,
+        total_night_calls=80,
+        total_intl_minutes=10.5,
+        total_intl_calls=4,
+        customer_service_calls=2,
+        state="ZZ",
+        international_plan="no",
+        voice_mail_plan="yes",
+    )
+
+    with pytest.raises(DomainError, match="no puede estar vacío"):
+        ServiceSnapshot.validate_service_features(
+            account_length=120,
+            number_vmail_messages=12,
+            total_day_minutes=180.5,
+            total_day_calls=90,
+            total_eve_minutes=200.0,
+            total_eve_calls=100,
+            total_night_minutes=210.0,
+            total_night_calls=80,
+            total_intl_minutes=10.5,
+            total_intl_calls=4,
+            customer_service_calls=2,
+            state=" ",
+            international_plan="no",
+            voice_mail_plan="yes",
+        )
+
+
 def _analysis_run(**changes) -> AnalysisRun:
     values = {
         "created_at": datetime(2026, 12, 18, tzinfo=timezone.utc),

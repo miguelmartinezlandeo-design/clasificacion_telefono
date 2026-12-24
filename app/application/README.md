@@ -49,7 +49,7 @@ Los DTO transportan datos; no implementan consultas, guardado en base de datos, 
 
 ### Cómo se conecta
 
-Los Ports especifican qué DTO reciben o devuelven. Por ejemplo, `CustomerRepository.search` recibe criterios y entrega resultados de cliente; `Predictor.predict_many` recibe `ServiceFeaturesDTO`; los casos `SearchCustomers` y `GetCustomerDetail` componen esos datos para devolver un resultado de Application.
+Los Ports especifican qué DTO reciben o devuelven. Por ejemplo, `CustomerRepository.search` recibe criterios y entrega resultados de cliente; `Predictor.validate_features` comprueba compatibilidad con el modelo y `Predictor.predict_many` recibe `ServiceFeaturesDTO`; los casos `SearchCustomers` y `GetCustomerDetail` componen esos datos para devolver un resultado de Application.
 
 La dependencia va desde Application hacia Domain para reutilizar sus conceptos. Domain no importa `dto.py`: de esta forma el núcleo del negocio no queda acoplado a los formatos de transferencia de la aplicación.
 

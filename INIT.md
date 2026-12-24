@@ -34,6 +34,7 @@ La base de datos local app/data/clientealerta_demo.db contiene cuatro tablas:
 - Nombre, apellidos, teléfono y correo son necesarios para guardar una ficha; el número de cliente de la compañía puede faltar. El ID interno es automático.
 - El alta manual guarda perfil, captura y predicción en un solo envío.
 - Un archivo con identidad incompleta se analiza temporalmente y esa fila no se guarda. Un archivo con variables del modelo inválidas o números externos duplicados se rechaza sin cambios parciales.
+- Domain valida que el estado geográfico sea texto no vacío, pero no contiene categorías aprendidas por el modelo. Antes de predecir, el contrato Predictor comprueba la categoría usando el encoder del modelo cargado; `AnalyzeCustomers` completa esas comprobaciones para todas las filas activas antes de llamar a `predict_many` o abrir una transacción.
 - Si no se indica número de compañía, la aplicación coteja teléfono/correo. Pide confirmación antes de actualizar una ficha coincidente.
 - Al importar una ficha ya conocida se actualizan los datos de contacto y se crea una nueva captura fechada; se conserva el historial.
 - Las bajas se pueden guardar con fecha, pero no reciben una predicción activa.
@@ -60,14 +61,9 @@ La base local no se debe exponer a Internet ni alimentar con datos reales de cli
 
 ## Estado de arquitectura
 
-- Fase 0 completada: suite de referencia con pytest; las pruebas de escritura usan bases SQLite temporales.
-- Fase 1 completada: creado `app/domain/` con `Customer`, `ServiceSnapshot`, `AnalysisRun`, `Prediction`, `CustomerStatus`, `RiskProbability`, `RiskLevel` y `DomainError`.
-- `RiskLevel` es el único lugar que clasifica probabilidades. `AnalysisRun` fija los cortes definitivos en 0.30 y 0.70 y el horizonte en `general`.
-- Fase 2.1 completada: DTO en `app/application/dto.py`, contratos `Protocol` en `app/application/ports/` y `CustomerNotFoundError` en `app/application/exceptions.py`.
-- Fase 2 completada en Application: DTO, errores, cinco Ports y casos de uso para consulta, análisis/predicción y gestión de clientes. Las implementaciones están agrupadas en `customer_queries/`, `customer_analysis/` y `customer_management/` dentro de `app/application/use_cases/`.
+- Fases 0–2 completadas: `app/domain/` (entidades, objetos de valor, `RiskLevel` único clasificador `0.30 / 0.70`, `DomainError`), `app/application/` (DTOs, excepciones, 5 Ports y 10 casos de uso en `customer_queries/`, `customer_analysis/` y `customer_management/`) y `app/infrastructure/` (`SQLiteUnitOfWork`, repositorios SQLite, `SklearnPredictor` y `PandasTabularFileReader`).
+- Fases 3–8 completadas: creada la capa `app/presentation/` (`dependencies.py`, `error_handlers.py`, `presenters.py`), migradas las 12 rutas principales de `app/main.py` a Clean Architecture, limpiado el código SQLite/CSV obsoleto de `main.py` y eliminada la doble carga del modelo (ahora `SklearnPredictor` carga `random_forest_churn.joblib` una única vez en `lifespan`).
 - Guías de auditoría: `app/domain/README.md`, `app/application/README.md`, `app/application/ports/README.md` y `app/application/use_cases/README.md`.
-- Domain y Application no importan FastAPI/SQLite/Pandas/Scikit-learn/Joblib en sus módulos de dominio, contratos y casos de uso. La nueva arquitectura aún no está conectada a producción ni cuenta con adaptadores concretos.
-- Estado actual: 142 pruebas superadas y 0 fallidas en la suite completa. Las pruebas usan dobles o bases temporales según corresponda; no deben modificar la base real.
-- Los módulos raíz de compatibilidad de `use_cases` se eliminaron. Los consumidores deben importar desde las carpetas funcionales. `use_cases/__init__.py` conserva las reexportaciones de los tres casos de consulta.
-- `main.py`, `database.py`, el modelo, el esquema y los datos SQLite, endpoints y frontend no se cambiaron en la reorganización de casos de uso.
-- **Punto de partida siguiente:** leer `MEMORIA_PROYECTO.md` y las guías Markdown de Domain/Application. La siguiente fase requiere acordar qué se quiere conectar o implementar; revisar primero los contratos actuales. No asumir que Application ya está conectada a producción ni modificar infraestructura sin instrucción.
+- Domain y Application no importan FastAPI/SQLite/Pandas/Scikit-learn/Joblib.
+- Estado actual: **280 pruebas superadas y 0 fallidas** en la suite completa (`python -m pytest -v`), arranque de FastAPI verificado sobre SQLite temporal y `git diff --check` correcto. Las pruebas no modifican `app/data/clientealerta_demo.db`.
+- **Punto de partida siguiente:** arquitectura integrada y operativa; cualquier mejora futura (p. ej. migrar `test_main_rules.py`, revisar archivos sin seguimiento o preparar commits) se hará bajo demanda.

@@ -120,6 +120,9 @@ class FakePredictor:
     def predict_many(self, features):
         return tuple(RiskProbability(0.42) for _ in features)
 
+    def validate_features(self, features):
+        return None
+
 
 class FakeTabularFileReader:
     def read(self, content, filename):

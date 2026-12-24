@@ -6,8 +6,52 @@ import shutil
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+
+from app.application.dto import PredictorMetadataDTO
+from app.domain.entities.service_snapshot import MODEL_FEATURES
+from app.domain.value_objects.risk_probability import RiskProbability
+from app.presentation.dependencies import get_predictor
+
+
+class _PredictorParaPrueba:
+    """Adapta ModeloProbabilidadFija al contrato Predictor sin tocar Infrastructure."""
+
+    def __init__(self, model: ModeloProbabilidadFija) -> None:
+        self._model = model
+        self.metadata = PredictorMetadataDTO("modelo_prueba.joblib", "1.9.0")
+
+    def validate_features(self, features) -> None:
+        return None
+
+    def predict_many(self, features):
+        if not features:
+            return ()
+        rows = [
+            {
+                "account length": item.account_length,
+                "number vmail messages": item.number_vmail_messages,
+                "total day minutes": item.total_day_minutes,
+                "total day calls": item.total_day_calls,
+                "total eve minutes": item.total_eve_minutes,
+                "total eve calls": item.total_eve_calls,
+                "total night minutes": item.total_night_minutes,
+                "total night calls": item.total_night_calls,
+                "total intl minutes": item.total_intl_minutes,
+                "total intl calls": item.total_intl_calls,
+                "customer service calls": item.customer_service_calls,
+                "state": item.state,
+                "international plan": item.international_plan,
+                "voice mail plan": item.voice_mail_plan,
+            }
+            for item in features
+        ]
+        frame = pd.DataFrame(rows, columns=list(MODEL_FEATURES))
+        positive_index = list(self._model.classes_).index(1)
+        probs = self._model.predict_proba(frame)[:, positive_index]
+        return tuple(RiskProbability(float(value)) for value in probs)
 
 class ModeloProbabilidadFija:
     """Doble del modelo que permite verificar el contrato de entrada."""
@@ -72,9 +116,13 @@ def cliente_api(base_temporal: Path, monkeypatch: pytest.MonkeyPatch, modelo_fij
     monkeypatch.setattr(main, "connect", conectar_temporal)
     # La base temporal ya está inicializada; el lifespan no debe tocar la DB real.
     monkeypatch.setattr(main, "initialize_database", lambda: None)
+    main.app.dependency_overrides[get_predictor] = lambda: _PredictorParaPrueba(modelo_fijo)
 
-    with TestClient(main.app) as client:
-        yield client
+    try:
+        with TestClient(main.app) as client:
+            yield client
+    finally:
+        main.app.dependency_overrides.pop(get_predictor, None)
 
 
 @pytest.fixture

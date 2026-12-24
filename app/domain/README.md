@@ -38,7 +38,7 @@ Representa una captura histórica de los datos de servicio de un cliente, identi
 
 Incluye las 14 variables del modelo: antigüedad de cuenta, mensajes de buzón, minutos y llamadas de día/tarde/noche/internacionales, llamadas al servicio al cliente, estado geográfico y los indicadores de plan internacional y buzón. `MODEL_FEATURES` conserva además los nombres y el orden del contrato original del pipeline.
 
-Las constantes `INTEGER_FIELDS` y `MINUTE_FIELDS` permiten aplicar las validaciones en grupos sencillos. La clase comprueba identificadores y fecha, que los conteos sean enteros no negativos, que los minutos sean números finitos no negativos y que los planes sean `yes` o `no`. No incluye información personal para evitar mezclar la identidad del cliente con los datos predictivos.
+Las constantes `INTEGER_FIELDS` y `MINUTE_FIELDS` permiten aplicar las validaciones en grupos sencillos. La clase comprueba identificadores y fecha, que los conteos sean enteros no negativos, que los minutos sean números finitos no negativos, que el estado geográfico sea texto no vacío y que los planes sean `yes` o `no`. Domain no limita el estado a las categorías que aprendió un modelo: esas categorías pueden cambiar al sustituir el artefacto y se consultan desde el adaptador Predictor. No incluye información personal para evitar mezclar la identidad del cliente con los datos predictivos.
 
 ### `app/domain/entities/analysis_run.py` — `AnalysisRun`
 

@@ -15,9 +15,11 @@ from app.application.dto import (
 from app.application.exceptions import (
     AmbiguousCustomerMatchError,
     BatchAnalysisError,
+    InvalidAnalysisInputError,
     MatchConfirmationRequiredError,
     PredictionFailedError,
 )
+from app.application.ports.predictor import PredictorInputError
 from app.application.use_cases.customer_analysis.analyze_customers import AnalyzeCustomers
 from app.domain.entities.analysis_run import AnalysisRun
 from app.domain.entities.customer import Customer
@@ -119,6 +121,7 @@ class FakePredictor:
         )
         self.error = error
         self.received = None
+        self.validated = []
 
     @property
     def metadata(self):
@@ -129,6 +132,9 @@ class FakePredictor:
         if self.error is not None:
             raise self.error
         return self.values[: len(self.received)]
+
+    def validate_features(self, features):
+        self.validated.append(features)
 
 
 class FakeCustomerRepository:
@@ -373,6 +379,183 @@ def test_todas_las_filas_incompletas_se_analizan_sin_abrir_transaccion():
     assert result.saved_snapshots == result.saved_predictions == 0
     assert result.client_results[0].customer_id is None
     assert unit_of_work.entered == 0
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("account_length", -1),
+        ("total_day_minutes", -0.1),
+        ("number_vmail_messages", float("nan")),
+        ("total_eve_minutes", float("nan")),
+        ("total_night_minutes", float("inf")),
+        ("total_intl_minutes", -float("inf")),
+        ("state", " "),
+        ("international_plan", "maybe"),
+        ("voice_mail_plan", "unknown"),
+    ],
+)
+def test_servicio_invalido_se_rechaza_antes_de_invocar_predictor(field, value):
+    predictor = FakePredictor()
+    unit_of_work = FakeUnitOfWork()
+    service = replace(_service(), **{field: value})
+
+    with pytest.raises(InvalidAnalysisInputError) as error:
+        _use_case(predictor, unit_of_work).execute(
+            _request(_record(17, service=service))
+        )
+
+    assert error.value.context == {"row_number": 17, "field": field}
+    assert predictor.received is None
+    assert unit_of_work.entered == 0
+    assert unit_of_work.commit_count == 0
+    assert unit_of_work.rollback_count == 0
+
+
+def test_categoria_incompatible_se_rechaza_antes_de_predecir_y_abrir_uow():
+    class RejectingPredictor(FakePredictor):
+        def validate_features(self, features):
+            self.validated.append(features)
+            if features.state == "ZZ":
+                raise PredictorInputError("categoría no aprendida", field="state")
+
+    predictor = RejectingPredictor()
+    unit_of_work = FakeUnitOfWork()
+
+    with pytest.raises(InvalidAnalysisInputError) as error:
+        _use_case(predictor, unit_of_work).execute(
+            _request(_record(31, service=replace(_service(), state="ZZ")))
+        )
+
+    assert error.value.context == {"row_number": 31, "field": "state"}
+    assert predictor.received is None
+    assert len(predictor.validated) == 1
+    assert unit_of_work.entered == 0
+    assert unit_of_work.commit_count == 0
+
+
+def test_categoria_incompatible_en_lote_invalido_no_predice_ninguna_fila():
+    class RejectingPredictor(FakePredictor):
+        def validate_features(self, features):
+            self.validated.append(features)
+            if features.state == "ZZ":
+                raise PredictorInputError("categoría no aprendida", field="state")
+
+    predictor = RejectingPredictor((0.4, 0.6))
+    unit_of_work = FakeUnitOfWork()
+    request = _request(
+        _record(8, _profile(company_number="EXT-8")),
+        _record(
+            9,
+            _profile(company_number="EXT-9"),
+            replace(_service(9), state="ZZ"),
+        ),
+    )
+
+    with pytest.raises(InvalidAnalysisInputError) as error:
+        _use_case(predictor, unit_of_work).execute(request)
+
+    assert error.value.context == {"row_number": 9, "field": "state"}
+    assert predictor.received is None
+    assert len(predictor.validated) == 2
+    assert unit_of_work.entered == 0
+
+
+def test_lote_valido_valida_categoria_y_predice_las_14_variables():
+    predictor = FakePredictor((0.65,))
+    result = _use_case(predictor).execute(_request(_record(10)))
+
+    assert len(predictor.validated) == 1
+    assert predictor.received == ( _service(10), )
+    assert result.total_clients == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "churn_date", "field"),
+    [
+        (CustomerStatus.CHURNED, None, "churn_date"),
+        (CustomerStatus.CHURNED, "no-es-fecha", "churn_date"),
+        (CustomerStatus.ACTIVE, date(2026, 12, 1), "churn_date"),
+    ],
+)
+def test_estado_y_fecha_incoherentes_se_rechazan_antes_de_predecir(
+    status, churn_date, field
+):
+    predictor = FakePredictor()
+    unit_of_work = FakeUnitOfWork()
+    profile = replace(
+        _profile(status=status),
+        churn_date=churn_date,
+        first_name=None,  # La validación también cubre perfiles temporales.
+        email=None,
+        company_customer_number=None,
+    )
+
+    with pytest.raises(InvalidAnalysisInputError) as error:
+        _use_case(predictor, unit_of_work).execute(
+            _request(_record(23, profile=profile))
+        )
+
+    assert error.value.context == {"row_number": 23, "field": field}
+    assert predictor.received is None
+    assert unit_of_work.entered == 0
+    assert unit_of_work.commit_count == 0
+
+
+def test_un_lote_con_una_fila_invalida_no_predice_ni_persiste_la_fila_valida():
+    predictor = FakePredictor()
+    unit_of_work = FakeUnitOfWork()
+    valid_record = _record(3)
+    invalid_record = _record(
+        4,
+        _profile(first_name=None, email=None, company_number=None),
+        replace(_service(), customer_service_calls=-1),
+    )
+
+    with pytest.raises(InvalidAnalysisInputError) as error:
+        _use_case(predictor, unit_of_work).execute(
+            _request(valid_record, invalid_record)
+        )
+
+    assert error.value.context == {
+        "row_number": 4,
+        "field": "customer_service_calls",
+    }
+    assert predictor.received is None
+    assert unit_of_work.entered == 0
+    assert unit_of_work.commit_count == 0
+
+
+def test_duplicados_del_lote_se_validan_antes_de_invocar_predictor():
+    predictor = FakePredictor((0.4, 0.4))
+    unit_of_work = FakeUnitOfWork()
+    request = _request(
+        _record(2, _profile(company_number="ext-9")),
+        _record(5, _profile(company_number=" EXT-9 ")),
+    )
+
+    with pytest.raises(BatchAnalysisError):
+        _use_case(predictor, unit_of_work).execute(request)
+
+    assert predictor.received is None
+    assert unit_of_work.entered == 0
+    assert unit_of_work.commit_count == 0
+
+
+def test_estado_en_minusculas_se_normaliza_y_lote_valido_predice_las_14_variables():
+    predictor = FakePredictor((0.65,))
+    service = replace(_service(), state=" ks ")
+    request = _request(
+        _record(9, _profile(first_name=None, email=None, company_number=None), service)
+    )
+
+    result = _use_case(predictor, FakeUnitOfWork()).execute(request)
+
+    assert predictor.received is not None
+    assert len(predictor.received) == 1
+    assert len(predictor.received[0].__dataclass_fields__) == 14
+    assert predictor.received[0].state == "KS"
+    assert result.total_clients == 1
 
 
 def test_coincidencia_por_numero_externo_actualiza_sin_confirmacion():

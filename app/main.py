@@ -2,24 +2,76 @@ from __future__ import annotations
 
 import io
 import re
-import sqlite3
 import unicodedata
-import warnings
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-import joblib
 import pandas as pd
-import sklearn
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openpyxl import Workbook
 from pydantic import BaseModel, Field
 
+from app.application.dto import (
+    AnalyzeCustomersDTO,
+    CustomerAnalysisInputDTO,
+    CustomerProfileDTO,
+    CustomerSearchCriteriaDTO,
+    PreviewRiskRequestDTO,
+    ServiceFeaturesDTO,
+)
+from app.application.ports.tabular_file_reader import TabularFileReader
+from app.application.use_cases import (
+    GetCustomerDetail,
+    GetCustomerSummary,
+    ListCustomersByRisk,
+    SearchCustomers,
+)
+from app.application.use_cases.customer_analysis import (
+    AnalyzeCustomers,
+    PreviewRisk,
+    RecalculateRisk,
+)
+from app.application.use_cases.customer_management import (
+    ChangeCustomerStatus,
+    DeleteCustomer,
+    UpdateCustomer,
+)
 from app.database import DB_PATH, connect, initialize_database
+from app.domain.value_objects.customer_status import CustomerStatus
+from app.domain.value_objects.risk_level import RiskLevel
+from app.presentation import (
+    PresentationContainer,
+    init_presentation,
+    register_exception_handlers,
+)
+from app.presentation.dependencies import (
+    get_analyze_customers_use_case,
+    get_change_customer_status_use_case,
+    get_customer_detail_use_case,
+    get_customer_summary_use_case,
+    get_delete_customer_use_case,
+    get_file_reader,
+    get_list_customers_by_risk_use_case,
+    get_presentation_container,
+    get_preview_risk_use_case,
+    get_recalculate_risk_use_case,
+    get_search_customers_use_case,
+    get_update_customer_use_case,
+)
+from app.presentation.presenters import (
+    present_analysis_result,
+    present_customer_detail,
+    present_customer_list_by_risk,
+    present_customer_search_result,
+    present_customer_status_update,
+    present_customer_summary,
+    present_customer_update,
+    present_risk_assessment,
+)
 
 APP_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = APP_DIR.parent
@@ -46,7 +98,6 @@ FEATURES = [
 ]
 NUMERIC_FEATURES = FEATURES[:11]
 PLAN_FEATURES = ["international plan", "voice mail plan"]
-IDENTITY_FIELDS = ("first_name", "last_name", "phone", "email")
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 LOWER_BOUND = 0.30
 UPPER_BOUND = 0.70
@@ -120,50 +171,20 @@ ALIASES.update({
     "plan de buzon de voz": "voice mail plan",
 })
 
-SNAPSHOT_COLUMNS = {
-    "account length": "account_length",
-    "number vmail messages": "number_vmail_messages",
-    "total day minutes": "total_day_minutes",
-    "total day calls": "total_day_calls",
-    "total eve minutes": "total_eve_minutes",
-    "total eve calls": "total_eve_calls",
-    "total night minutes": "total_night_minutes",
-    "total night calls": "total_night_calls",
-    "total intl minutes": "total_intl_minutes",
-    "total intl calls": "total_intl_calls",
-    "customer service calls": "customer_service_calls",
-    "state": "state",
-    "international plan": "international_plan",
-    "voice mail plan": "voice_mail_plan",
-}
-
+# Referencias conservadas para pruebas unitarias aisladas; el modelo real se carga en lifespan.
 model = None
 model_error: str | None = None
-if MODEL_PATH.exists():
-    try:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            model = joblib.load(MODEL_PATH)
-        if sklearn.__version__ != "1.9.0":
-            model_error = (
-                f"El modelo se guardó con scikit-learn 1.9.0 y el entorno usa "
-                f"{sklearn.__version__}. Instala app/requirements.txt."
-            )
-        elif caught:
-            model_error = "El modelo se cargó con avisos de compatibilidad."
-    except Exception as exc:
-        model_error = f"No se pudo cargar el modelo: {exc}"
-else:
-    model_error = f"No se encontró el artefacto en {MODEL_PATH}."
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     initialize_database()
+    init_presentation(app, database_path=DB_PATH, model_path=MODEL_PATH)
     yield
 
 
 app = FastAPI(title="ClienteAlerta", version="0.2.0", lifespan=lifespan)
+register_exception_handlers(app)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -272,51 +293,6 @@ def _prepare_frame(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     return records, model_frame
 
 
-def _text(value: object) -> str:
-    if value is None or pd.isna(value):
-        return ""
-    return str(value).strip()
-
-
-def _parse_status(value: object) -> tuple[str, str | None]:
-    raw = _header_key(value) if _text(value) else "activo"
-    if raw in {"", "activo", "activa", "active", "en servicio"}:
-        return "active", None
-    if raw in {"baja", "churned", "cancelado", "cancelada", "inactive", "inactivo", "inactiva"}:
-        return "churned", "churned"
-    raise HTTPException(status_code=400, detail=f"Estado de cliente no reconocido: {_text(value)}.")
-
-
-def _profiles_from_frame(records: pd.DataFrame) -> list[dict]:
-    profiles = []
-    for row_index, row in records.iterrows():
-        profile = {field: _text(row.get(field)) for field in IDENTITY_FIELDS}
-        company_number = _text(row.get("company_customer_number")).upper() or None
-        status, _ = _parse_status(row.get("status"))
-        churn_date_raw = _text(row.get("churn_date"))
-        churn_date = None
-        if status == "churned":
-            parsed = pd.to_datetime(churn_date_raw, errors="coerce")
-            if pd.isna(parsed):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"El cliente de baja de la fila {row_index + 2} necesita una fecha de baja válida.",
-                )
-            churn_date = parsed.date().isoformat()
-        complete = all(profile[field] for field in IDENTITY_FIELDS)
-        if complete and ("@" not in profile["email"] or "." not in profile["email"].split("@")[-1]):
-            raise HTTPException(status_code=400, detail=f"El correo de la fila {row_index + 2} no parece válido.")
-        profiles.append({
-            **profile,
-            "company_customer_number": company_number,
-            "status": status,
-            "churn_date": churn_date,
-            "identity_complete": complete,
-            "row_index": row_index,
-        })
-    return profiles
-
-
 def _features_from_manual(client: ManualClient) -> pd.DataFrame:
     values = client.model_dump()
     feature_values = {
@@ -403,31 +379,6 @@ def _summary(probabilities: list[float], levels: list[str], source: str) -> dict
     }
 
 
-def _existing_customer(connection: sqlite3.Connection, profile: dict):
-    company_number = profile.get("company_customer_number")
-    if company_number:
-        row = connection.execute(
-            "SELECT * FROM customers WHERE company_customer_number = ?",
-            (company_number,),
-        ).fetchone()
-        return row, "company_customer_number" if row else None
-
-    rows = connection.execute(
-        """
-        SELECT * FROM customers
-        WHERE lower(phone) = lower(?) OR lower(email) = lower(?)
-        ORDER BY customer_id
-        """,
-        (profile["phone"], profile["email"]),
-    ).fetchall()
-    unique = {row["customer_id"]: row for row in rows}
-    if len(unique) > 1:
-        return list(unique.values()), "ambiguous_contact"
-    if unique:
-        return next(iter(unique.values())), "phone_or_email"
-    return None, None
-
-
 def _check_duplicate_ids(profiles: list[dict]) -> None:
     seen: dict[str, int] = {}
     for profile in profiles:
@@ -442,480 +393,6 @@ def _check_duplicate_ids(profiles: list[dict]) -> None:
                 detail=f"El número de cliente {key} está duplicado en las filas {first} y {current}. No se guardó ningún cambio.",
             )
         seen[key] = profile["row_index"]
-
-
-def _persist_records(
-    profiles: list[dict],
-    features_by_row: dict[int, dict],
-    scores_by_row: dict[int, tuple[float, str]],
-    source: str,
-    confirm_matches: bool = False,
-) -> dict:
-    persistable = [profile for profile in profiles if profile["identity_complete"]]
-    temporary_count = len(profiles) - len(persistable)
-    if not persistable:
-        return {
-            "analysis_id": None,
-            "created_customers": 0,
-            "updated_customers": 0,
-            "saved_snapshots": 0,
-            "saved_predictions": 0,
-            "temporary_rows": temporary_count,
-            "churned_saved": 0,
-            "persistent": False,
-        }
-
-    _check_duplicate_ids(persistable)
-    now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-    connection = connect()
-    try:
-        connection.execute("BEGIN IMMEDIATE")
-        matches: dict[int, tuple[sqlite3.Row, str]] = {}
-        confirmation_rows = []
-        contact_keys: dict[str, int] = {}
-        for profile in persistable:
-            index = profile["row_index"]
-            if not profile.get("company_customer_number"):
-                for key in (profile["phone"].lower(), profile["email"].lower()):
-                    if key in contact_keys:
-                        first = contact_keys[key] + 2
-                        current = index + 2
-                        raise HTTPException(
-                            status_code=400,
-                            detail=f"Posible cliente duplicado en las filas {first} y {current}. Corrige o consolida el archivo.",
-                        )
-                    contact_keys[key] = index
-
-            existing, matched_by = _existing_customer(connection, profile)
-            if isinstance(existing, list):
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "code": "AMBIGUOUS_CONTACT",
-                        "message": f"La fila {index + 2} coincide con más de una ficha por teléfono/correo. Revisa la base manualmente.",
-                    },
-                )
-            if existing is not None:
-                matches[index] = (existing, matched_by or "")
-                if matched_by == "phone_or_email" and not confirm_matches:
-                    confirmation_rows.append({
-                        "row": index + 2,
-                        "customer": f"{existing['first_name']} {existing['last_name']}",
-                        "company_customer_number": existing["company_customer_number"],
-                    })
-
-        if confirmation_rows:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "MATCH_CONFIRMATION_REQUIRED",
-                    "message": "El teléfono o correo coincide con fichas guardadas. ¿Quieres actualizar esas fichas?",
-                    "matches": confirmation_rows,
-                },
-            )
-
-        saved: dict[int, int] = {}
-        created = 0
-        updated = 0
-        churned_saved = 0
-        for profile in persistable:
-            index = profile["row_index"]
-            match = matches.get(index)
-            company_number = profile.get("company_customer_number")
-            if match:
-                existing = match[0]
-                customer_id = existing["customer_id"]
-                connection.execute(
-                    """
-                    UPDATE customers
-                    SET company_customer_number = COALESCE(?, company_customer_number),
-                        first_name = ?, last_name = ?, phone = ?, email = ?,
-                        status = ?, churn_date = ?
-                    WHERE customer_id = ?
-                    """,
-                    (
-                        company_number,
-                        profile["first_name"],
-                        profile["last_name"],
-                        profile["phone"],
-                        profile["email"],
-                        profile["status"],
-                        profile["churn_date"],
-                        customer_id,
-                    ),
-                )
-                updated += 1
-            else:
-                cursor = connection.execute(
-                    """
-                    INSERT INTO customers
-                        (company_customer_number, first_name, last_name, phone,
-                         email, status, churn_date, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        company_number,
-                        profile["first_name"],
-                        profile["last_name"],
-                        profile["phone"],
-                        profile["email"],
-                        profile["status"],
-                        profile["churn_date"],
-                        now,
-                    ),
-                )
-                customer_id = cursor.lastrowid
-                created += 1
-
-            feature_values = features_by_row[index]
-            snapshot_values = [
-                customer_id,
-                now,
-                *[feature_values[field] for field in FEATURES],
-            ]
-            cursor = connection.execute(
-                """
-                INSERT INTO customer_snapshots
-                    (customer_id, captured_at, account_length, number_vmail_messages,
-                     total_day_minutes, total_day_calls, total_eve_minutes, total_eve_calls,
-                     total_night_minutes, total_night_calls, total_intl_minutes, total_intl_calls,
-                     customer_service_calls, state, international_plan, voice_mail_plan)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                snapshot_values,
-            )
-            saved[index] = cursor.lastrowid
-            if profile["status"] == "churned":
-                churned_saved += 1
-
-        predicted_rows = [
-            index for index, profile in enumerate(profiles)
-            if profile["identity_complete"]
-            and profile["status"] == "active"
-            and index in saved
-            and index in scores_by_row
-        ]
-        analysis_id = None
-        if predicted_rows:
-            cursor = connection.execute(
-                """
-                INSERT INTO analysis_runs
-                    (created_at, model_artifact, sklearn_version,
-                     low_risk_cutoff, high_risk_cutoff, source, horizon)
-                VALUES (?, ?, ?, ?, ?, ?, 'general')
-                """,
-                (now, MODEL_PATH.name, sklearn.__version__, LOWER_BOUND, UPPER_BOUND, source),
-            )
-            analysis_id = cursor.lastrowid
-            for index in predicted_rows:
-                probability, level = scores_by_row[index]
-                connection.execute(
-                    """
-                    INSERT INTO predictions
-                        (analysis_id, snapshot_id, risk_probability, risk_level)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (analysis_id, saved[index], probability, level),
-                )
-
-        connection.commit()
-        return {
-            "analysis_id": analysis_id,
-            "created_customers": created,
-            "updated_customers": updated,
-            "saved_snapshots": len(saved),
-            "saved_predictions": len(predicted_rows),
-            "temporary_rows": temporary_count,
-            "churned_saved": churned_saved,
-            "persistent": True,
-        }
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
-
-
-def _analyze(
-    records: pd.DataFrame,
-    model_frame: pd.DataFrame,
-    profiles: list[dict],
-    source: str,
-    confirm_matches: bool = False,
-    client_results: bool = False,
-) -> dict:
-    active_rows = [profile["row_index"] for profile in profiles if profile["status"] == "active"]
-    active_frame = model_frame.iloc[active_rows].reset_index(drop=True) if active_rows else model_frame.iloc[0:0]
-    probabilities, levels = _score_frame(active_frame)
-    score_map = {
-        row_index: (probabilities[position], levels[position])
-        for position, row_index in enumerate(active_rows)
-    }
-    summary = _summary(probabilities, levels, source)
-
-    features_by_row: dict[int, dict] = {}
-    for row_index in range(len(records)):
-        features_by_row[row_index] = model_frame.iloc[row_index].to_dict()
-
-    persistence = _persist_records(
-        profiles,
-        features_by_row,
-        score_map,
-        source,
-        confirm_matches=confirm_matches,
-    )
-    summary.update(persistence)
-    summary["analysis_id"] = persistence["analysis_id"]
-    summary["persistence_note"] = (
-        f"Fichas nuevas: {persistence['created_customers']}; "
-        f"actualizadas: {persistence['updated_customers']}; "
-        f"filas temporales: {persistence['temporary_rows']}; "
-        f"bajas guardadas: {persistence['churned_saved']}."
-    )
-    if client_results:
-        summary["client_results"] = [
-            {
-                "client_number": position + 1,
-                "risk_score": round(probabilities[position] * 100, 1),
-                "risk_level": {"high": "alto", "medium": "medio", "low": "bajo"}[levels[position]],
-            }
-            for position in range(len(probabilities))
-        ]
-    return summary
-
-
-
-
-def _normalize_unique(field: str, value: str | None) -> str:
-    clean = (value or "").strip()
-    if field == "phone":
-        return "".join(character for character in clean if character.isdigit())
-    if field == "email":
-        return clean.casefold()
-    return clean.upper()
-
-
-def _validate_unique_customer(connection: sqlite3.Connection, customer_id: int, update: CustomerUpdate) -> None:
-    candidates = {
-        "phone": update.phone,
-        "email": update.email,
-        "company_customer_number": update.company_customer_number,
-    }
-    existing = connection.execute(
-        """
-        SELECT customer_id, phone, email, company_customer_number
-        FROM customers WHERE customer_id != ?
-        """,
-        (customer_id,),
-    ).fetchall()
-    labels = {
-        "phone": "El teléfono",
-        "email": "El correo",
-        "company_customer_number": "El número de cliente",
-    }
-    for field, value in candidates.items():
-        key = _normalize_unique(field, value)
-        if not key:
-            continue
-        if any(_normalize_unique(field, row[field]) == key for row in existing):
-            raise HTTPException(
-                status_code=409,
-                detail=f"{labels[field]} ya pertenece a otra ficha. No se guardaron los cambios.",
-            )
-
-
-def _model_values_from_snapshot(snapshot: sqlite3.Row) -> dict:
-    return {
-        "account length": snapshot["account_length"],
-        "number vmail messages": snapshot["number_vmail_messages"],
-        "total day minutes": snapshot["total_day_minutes"],
-        "total day calls": snapshot["total_day_calls"],
-        "total eve minutes": snapshot["total_eve_minutes"],
-        "total eve calls": snapshot["total_eve_calls"],
-        "total night minutes": snapshot["total_night_minutes"],
-        "total night calls": snapshot["total_night_calls"],
-        "total intl minutes": snapshot["total_intl_minutes"],
-        "total intl calls": snapshot["total_intl_calls"],
-        "customer service calls": snapshot["customer_service_calls"],
-        "state": snapshot["state"],
-        "international plan": snapshot["international_plan"],
-        "voice mail plan": snapshot["voice_mail_plan"],
-    }
-
-
-def _insert_customer_snapshot(
-    connection: sqlite3.Connection,
-    customer_id: int,
-    model_values: dict,
-    captured_at: str,
-) -> int:
-    cursor = connection.execute(
-        """
-        INSERT INTO customer_snapshots
-            (customer_id, captured_at, account_length, number_vmail_messages,
-             total_day_minutes, total_day_calls, total_eve_minutes, total_eve_calls,
-             total_night_minutes, total_night_calls, total_intl_minutes, total_intl_calls,
-             customer_service_calls, state, international_plan, voice_mail_plan)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        [customer_id, captured_at, *[model_values[field] for field in FEATURES]],
-    )
-    return cursor.lastrowid
-
-
-def _insert_customer_prediction(
-    connection: sqlite3.Connection,
-    snapshot_id: int,
-    probability: float,
-    level: str,
-    source: str,
-    created_at: str,
-) -> int:
-    run = connection.execute(
-        """
-        INSERT INTO analysis_runs
-            (created_at, model_artifact, sklearn_version,
-             low_risk_cutoff, high_risk_cutoff, source, horizon)
-        VALUES (?, ?, ?, ?, ?, ?, 'general')
-        """,
-        (created_at, MODEL_PATH.name, sklearn.__version__, LOWER_BOUND, UPPER_BOUND, source),
-    )
-    analysis_id = run.lastrowid
-    connection.execute(
-        """
-        INSERT INTO predictions (analysis_id, snapshot_id, risk_probability, risk_level)
-        VALUES (?, ?, ?, ?)
-        """,
-        (analysis_id, snapshot_id, probability, level),
-    )
-    return analysis_id
-
-
-def _search_text(value: object, phone: bool = False) -> str:
-    clean = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode().casefold()
-    if phone:
-        return "".join(character for character in clean if character.isdigit())
-    return " ".join(re.sub(r"[^a-z0-9@.+_-]", " ", clean).split())
-
-
-def _current_customer_summary() -> dict:
-    with connect(DB_PATH) as connection:
-        rows = _customer_search_rows(connection)
-    active = [row for row in rows if row["status"] == "active"]
-    scored = [row for row in active if row["current_probability"] is not None]
-    probabilities = [float(row["current_probability"]) for row in scored]
-    levels = [row["current_level"] for row in scored]
-    summary = _summary(probabilities, levels, "Riesgo vigente de clientes en SQLite")
-    summary.update({
-        "analysis_id": None,
-        "active_count": len(active),
-        "churned_count": len(rows) - len(active),
-        "active_without_score_count": len(active) - len(scored),
-        "scored_active_count": len(scored),
-        "persistence": True,
-    })
-    return summary
-
-
-def _customer_search_rows(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-    return connection.execute(
-        """
-        WITH latest_snapshot AS (
-            SELECT s.*,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY s.customer_id
-                       ORDER BY s.captured_at DESC, s.snapshot_id DESC
-                   ) AS snapshot_rank
-            FROM customer_snapshots s
-        ),
-        latest_prediction AS (
-            SELECT p.snapshot_id, s.customer_id, p.risk_probability, p.risk_level,
-                   r.created_at AS prediction_at,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY s.customer_id
-                       ORDER BY r.created_at DESC, p.prediction_id DESC
-                   ) AS prediction_rank
-            FROM predictions p
-            JOIN customer_snapshots s ON s.snapshot_id = p.snapshot_id
-            JOIN analysis_runs r ON r.analysis_id = p.analysis_id
-        )
-        SELECT c.*,
-               s.snapshot_id AS latest_snapshot_id,
-               s.captured_at AS latest_snapshot_at,
-               s.account_length, s.number_vmail_messages, s.total_day_minutes,
-               s.total_day_calls, s.total_eve_minutes, s.total_eve_calls,
-               s.total_night_minutes, s.total_night_calls, s.total_intl_minutes,
-               s.total_intl_calls, s.customer_service_calls, s.state,
-               s.international_plan, s.voice_mail_plan,
-               CASE
-                 WHEN c.status = 'active' AND c.risk_stale = 0
-                      AND p.snapshot_id = s.snapshot_id THEN p.risk_probability
-                 ELSE NULL
-               END AS current_probability,
-               CASE
-                 WHEN c.status = 'active' AND c.risk_stale = 0
-                      AND p.snapshot_id = s.snapshot_id THEN p.risk_level
-                 ELSE NULL
-               END AS current_level,
-               CASE
-                 WHEN c.status = 'active' AND c.risk_stale = 0
-                      AND p.snapshot_id = s.snapshot_id THEN p.prediction_at
-                 ELSE NULL
-               END AS prediction_at
-        FROM customers c
-        LEFT JOIN latest_snapshot s
-          ON s.customer_id = c.customer_id AND s.snapshot_rank = 1
-        LEFT JOIN latest_prediction p
-          ON p.customer_id = c.customer_id AND p.prediction_rank = 1
-        ORDER BY c.last_name, c.first_name, c.customer_id
-        """
-    ).fetchall()
-
-
-def _summary_from_database(analysis_id: int, source_label: str) -> dict:
-    with connect(DB_PATH) as connection:
-        run = connection.execute(
-            "SELECT * FROM analysis_runs WHERE analysis_id = ?",
-            (analysis_id,),
-        ).fetchone()
-        if run is None:
-            raise HTTPException(status_code=404, detail="No se encontró ese análisis.")
-        rows = connection.execute(
-            """
-            SELECT risk_level, COUNT(*) AS quantity, AVG(risk_probability) AS average_probability
-            FROM predictions
-            WHERE analysis_id = ?
-            GROUP BY risk_level
-            """,
-            (analysis_id,),
-        ).fetchall()
-    counts = {row["risk_level"]: row["quantity"] for row in rows}
-    total = sum(counts.values())
-    distribution = {}
-    for key, label in (("high", "alto"), ("medium", "medio"), ("low", "bajo")):
-        quantity = counts.get(key, 0)
-        distribution[label] = {
-            "count": quantity,
-            "percentage": round(quantity / total * 100, 1) if total else 0,
-        }
-    avg = (
-        sum(row["average_probability"] * row["quantity"] for row in rows) / total
-        if total else 0
-    )
-    return {
-        "analysis_id": analysis_id,
-        "source": source_label,
-        "total_clients": total,
-        "risk_distribution": distribution,
-        "high_risk_count": distribution["alto"]["count"],
-        "high_risk_percentage": distribution["alto"]["percentage"],
-        "average_score": round(avg * 100, 1),
-        "risk_levels": {"low_below": 30, "high_above": 70},
-        "time_horizon": "Riesgo general; el modelo no predice cuándo ocurrirá la baja.",
-        "model_warning": model_error,
-        "persistence": True,
-        "saved_predictions": total,
-    }
 
 
 def _template_bytes() -> bytes:
@@ -974,32 +451,20 @@ def _template_bytes() -> bytes:
     return out.getvalue()
 
 
-def _duplicate_file(company_numbers: list[str | None]) -> None:
-    seen: dict[str, int] = {}
-    for row, value in enumerate(company_numbers, start=2):
-        if not value:
-            continue
-        key = value.strip().upper()
-        if key in seen:
-            raise HTTPException(
-                status_code=400,
-                detail=f"El número de cliente {key} está duplicado en las filas {seen[key]} y {row}. No se guardó ningún cambio.",
-            )
-        seen[key] = row
-
-
-
 @app.get("/api/health")
-def health():
+def health(
+    container: PresentationContainer = Depends(get_presentation_container),
+):
     with connect(DB_PATH) as connection:
         counts = {
             table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             for table in ("customers", "customer_snapshots", "analysis_runs", "predictions")
         }
+    model_loaded = container.predictor is not None
     return {
-        "status": "ok" if model is not None else "model_unavailable",
-        "model_loaded": model is not None,
-        "model_warning": model_error,
+        "status": "ok" if model_loaded else "model_unavailable",
+        "model_loaded": model_loaded,
+        "model_warning": container.model_warning,
         "feature_count": len(FEATURES),
         "database": str(DB_PATH.name),
         "table_counts": counts,
@@ -1007,23 +472,27 @@ def health():
 
 
 @app.get("/api/model-info")
-def model_info():
+def model_info(
+    container: PresentationContainer = Depends(get_presentation_container),
+):
     return {
         "features": FEATURES,
         "feature_count": len(FEATURES),
         "risk_thresholds": {"low": "<30%", "medium": "30–70%", "high": ">70%"},
         "time_horizon": "general",
-        "warning": model_error,
+        "warning": container.model_warning,
     }
 
 
 @app.get("/api/demo")
-def demo():
-    with connect(DB_PATH) as connection:
-        count = connection.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
-    if not count:
+def demo(
+    use_case: GetCustomerSummary = Depends(get_customer_summary_use_case),
+    container: PresentationContainer = Depends(get_presentation_container),
+):
+    summary = use_case.execute()
+    if summary.total_count == 0:
         raise HTTPException(status_code=503, detail="La base no contiene fichas de clientes.")
-    return _current_customer_summary()
+    return present_customer_summary(summary, model_warning=container.model_warning)
 
 
 @app.get("/api/sample")
@@ -1042,56 +511,117 @@ def download_template():
     )
 
 
-async def _read_uploaded(file: UploadFile) -> tuple[pd.DataFrame, str]:
-    filename = (file.filename or "").lower()
-    if not (filename.endswith(".csv") or filename.endswith(".xlsx")):
-        raise HTTPException(status_code=400, detail="Carga un archivo .xlsx o .csv.")
-    content = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="El archivo supera el límite de 10 MB.")
-    if not content:
-        raise HTTPException(status_code=400, detail="El archivo está vacío.")
-    try:
-        frame = pd.read_csv(io.BytesIO(content)) if filename.endswith(".csv") else pd.read_excel(io.BytesIO(content))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="No se pudo leer el CSV o Excel. Comprueba el formato.") from exc
-    return frame, filename
-
-
 @app.post("/api/analyze/file")
 async def analyze_file(
     file: UploadFile = File(...),
     confirm_matches: bool = Form(False),
+    file_reader: TabularFileReader = Depends(get_file_reader),
+    use_case: AnalyzeCustomers = Depends(get_analyze_customers_use_case),
+    container: PresentationContainer = Depends(get_presentation_container),
 ):
-    raw, filename = await _read_uploaded(file)
-    records, model_frame = _prepare_frame(raw)
-    profiles = _profiles_from_frame(records)
-    company_numbers = [p["company_customer_number"] for p in profiles if p["identity_complete"]]
-    _duplicate_file(company_numbers)
-    source = "Archivo Excel" if filename.endswith(".xlsx") else "Archivo CSV"
-    result = _analyze(records, model_frame, profiles, source, confirm_matches=confirm_matches)
-    result["temporary_rows"] = result.get("temporary_rows", 0)
-    return result
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="El archivo supera el límite de 10 MB.")
+    try:
+        parsed = file_reader.read(content, file.filename or "")
+    except ValueError as error:
+        if "tamaño máximo" in str(error).lower():
+            raise HTTPException(status_code=413, detail=str(error)) from error
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    result = use_case.execute(
+        AnalyzeCustomersDTO(
+            source_label=parsed.source_label,
+            records=parsed.records,
+            confirm_matches=confirm_matches,
+        )
+    )
+    return present_analysis_result(result, model_warning=container.model_warning)
+
+
+def _service_dto_from_manual(client: ManualClient) -> ServiceFeaturesDTO:
+    return ServiceFeaturesDTO(
+        account_length=client.account_length,
+        number_vmail_messages=client.number_vmail_messages,
+        total_day_minutes=client.total_day_minutes,
+        total_day_calls=client.total_day_calls,
+        total_eve_minutes=client.total_eve_minutes,
+        total_eve_calls=client.total_eve_calls,
+        total_night_minutes=client.total_night_minutes,
+        total_night_calls=client.total_night_calls,
+        total_intl_minutes=client.total_intl_minutes,
+        total_intl_calls=client.total_intl_calls,
+        customer_service_calls=client.customer_service_calls,
+        state=client.state.strip(),
+        international_plan=client.international_plan,
+        voice_mail_plan=client.voice_mail_plan,
+    )
+
+
+def _profile_dto_from_manual(
+    client: ManualClient,
+    *,
+    status: CustomerStatus = CustomerStatus.ACTIVE,
+    churn_date: date | None = None,
+) -> CustomerProfileDTO:
+    return CustomerProfileDTO(
+        first_name=client.first_name,
+        last_name=client.last_name,
+        phone=client.phone,
+        email=client.email,
+        company_customer_number=client.company_customer_number,
+        status=status,
+        churn_date=churn_date,
+    )
 
 
 @app.post("/api/analyze/manual")
-def analyze_manual(entry: ManualEntry):
-    client = ManualClient.model_validate(entry.model_dump(exclude={"confirm_matches"}))
-    model_frame = _features_from_manual(client)
-    records = model_frame.copy()
-    profile = _manual_profile(client, 0)
-    result = _analyze(records, model_frame, [profile], "Entrada manual", confirm_matches=entry.confirm_matches, client_results=True)
-    result["client_risk"] = result["client_results"][0]["risk_level"] if result["client_results"] else None
-    return result
+def analyze_manual(
+    entry: ManualEntry,
+    use_case: AnalyzeCustomers = Depends(get_analyze_customers_use_case),
+    container: PresentationContainer = Depends(get_presentation_container),
+):
+    record = CustomerAnalysisInputDTO(
+        row_number=1,
+        profile=_profile_dto_from_manual(entry),
+        service=_service_dto_from_manual(entry),
+    )
+    result = use_case.execute(
+        AnalyzeCustomersDTO(
+            source_label="Entrada manual",
+            records=(record,),
+            confirm_matches=entry.confirm_matches,
+        )
+    )
+    payload = present_analysis_result(result, model_warning=container.model_warning)
+    payload["client_risk"] = (
+        payload["client_results"][0]["risk_level"] if payload["client_results"] else None
+    )
+    return payload
 
 
 @app.post("/api/analyze/manual-batch")
-def analyze_manual_batch(batch: ManualBatch):
-    frames = [_features_from_manual(client) for client in batch.clients]
-    model_frame = pd.concat(frames, ignore_index=True)
-    profiles = [_manual_profile(client, index) for index, client in enumerate(batch.clients)]
-    result = _analyze(model_frame, model_frame, profiles, "Entrada manual", confirm_matches=batch.confirm_matches, client_results=True)
-    return result
+def analyze_manual_batch(
+    batch: ManualBatch,
+    use_case: AnalyzeCustomers = Depends(get_analyze_customers_use_case),
+    container: PresentationContainer = Depends(get_presentation_container),
+):
+    records = tuple(
+        CustomerAnalysisInputDTO(
+            row_number=index + 1,
+            profile=_profile_dto_from_manual(client),
+            service=_service_dto_from_manual(client),
+        )
+        for index, client in enumerate(batch.clients)
+    )
+    result = use_case.execute(
+        AnalyzeCustomersDTO(
+            source_label="Entrada manual",
+            records=records,
+            confirm_matches=batch.confirm_matches,
+        )
+    )
+    return present_analysis_result(result, model_warning=container.model_warning)
 
 
 @app.get("/api/customers")
@@ -1099,443 +629,136 @@ def list_customers(
     risk_level: Literal["alto", "medio", "bajo"] = Query(...),
     analysis_id: int | None = Query(None, gt=0),
     search: str | None = None,
+    use_case: ListCustomersByRisk = Depends(get_list_customers_by_risk_use_case),
 ):
-    level_en = {"alto": "high", "medio": "medium", "bajo": "low"}[risk_level]
-    if analysis_id is None:
-        with connect(DB_PATH) as connection:
-            rows = _customer_search_rows(connection)
-        selected = [
-            row for row in rows
-            if row["status"] == "active"
-            and not row["risk_stale"]
-            and row["current_level"] == level_en
-        ]
-        if search:
-            needle = _search_text(search)
-            selected = [
-                row for row in selected
-                if needle in _search_text(row["first_name"] + " " + row["last_name"])
-                or needle in _search_text(row["company_customer_number"])
-            ]
-        return {
-            "risk_level": risk_level,
-            "saved_count": len(selected),
-            "customers": [
-                {
-                    "customer_id": row["customer_id"],
-                    "company_customer_number": row["company_customer_number"],
-                    "first_name": row["first_name"],
-                    "last_name": row["last_name"],
-                    "phone": row["phone"],
-                    "email": row["email"],
-                    "status": row["status"],
-                    "churn_date": row["churn_date"],
-                    "risk_stale": bool(row["risk_stale"]),
-                    "prediction_at": row["prediction_at"],
-                    "service": {
-                        key: row[key] for key in (
-                            "account_length", "number_vmail_messages", "total_day_minutes",
-                            "total_day_calls", "total_eve_minutes", "total_eve_calls",
-                            "total_night_minutes", "total_night_calls", "total_intl_minutes",
-                            "total_intl_calls", "customer_service_calls", "state",
-                            "international_plan", "voice_mail_plan",
-                        )
-                    } if row["latest_snapshot_id"] is not None else None,
-                    "risk_score": round(row["current_probability"] * 100, 1),
-                    "risk_level": {"high": "alto", "medium": "medio", "low": "bajo"}[row["current_level"]],
-                }
-                for row in selected
-            ],
-        }
-
-    query = """
-        SELECT c.customer_id, c.company_customer_number, c.first_name, c.last_name,
-               c.phone, c.email, c.status, c.churn_date, c.risk_stale,
-               p.risk_probability, p.risk_level, r.created_at AS prediction_at,
-               s.account_length, s.number_vmail_messages, s.total_day_minutes,
-               s.total_day_calls, s.total_eve_minutes, s.total_eve_calls,
-               s.total_night_minutes, s.total_night_calls, s.total_intl_minutes,
-               s.total_intl_calls, s.customer_service_calls, s.state,
-               s.international_plan, s.voice_mail_plan
-        FROM predictions p
-        JOIN analysis_runs r ON r.analysis_id = p.analysis_id
-        JOIN customer_snapshots s ON s.snapshot_id = p.snapshot_id
-        JOIN customers c ON c.customer_id = s.customer_id
-        WHERE p.analysis_id = ? AND p.risk_level = ?
-    """
-    params: list[object] = [analysis_id, level_en]
-    if search:
-        query += " AND (lower(c.first_name || ' ' || c.last_name) LIKE ? OR lower(coalesce(c.company_customer_number,'')) LIKE ?)"
-        params.extend([f"%{search.lower()}%", f"%{search.lower()}%"])
-    query += " ORDER BY p.risk_probability DESC, c.last_name, c.first_name"
-    with connect(DB_PATH) as connection:
-        rows = connection.execute(query, params).fetchall()
-    return {
-        "analysis_id": analysis_id,
-        "risk_level": risk_level,
-        "saved_count": len(rows),
-        "customers": [
-            {
-                "customer_id": row["customer_id"],
-                "company_customer_number": row["company_customer_number"],
-                "first_name": row["first_name"],
-                "last_name": row["last_name"],
-                "phone": row["phone"],
-                "email": row["email"],
-                "status": row["status"],
-                "churn_date": row["churn_date"],
-                "risk_stale": bool(row["risk_stale"]),
-                "prediction_at": row["prediction_at"],
-                "service": {
-                    key: row[key] for key in (
-                        "account_length", "number_vmail_messages", "total_day_minutes",
-                        "total_day_calls", "total_eve_minutes", "total_eve_calls",
-                        "total_night_minutes", "total_night_calls", "total_intl_minutes",
-                        "total_intl_calls", "customer_service_calls", "state",
-                        "international_plan", "voice_mail_plan",
-                    )
-                },
-                "risk_score": round(row["risk_probability"] * 100, 1),
-                "risk_level": {"high": "alto", "medium": "medio", "low": "bajo"}[row["risk_level"]],
-            }
-            for row in rows
-        ],
-    }
+    level = {"alto": RiskLevel.HIGH, "medio": RiskLevel.MEDIUM, "bajo": RiskLevel.LOW}[risk_level]
+    items = use_case.execute(level=level, analysis_id=analysis_id, query=search)
+    return present_customer_list_by_risk(risk_level, items, analysis_id=analysis_id)
 
 
 @app.get("/api/customers/search")
 def search_customers(
     field: Literal["phone", "email", "first_name", "last_name", "company_customer_number", "full_name"] = Query(...),
     q: str = Query(..., min_length=1, max_length=120),
+    use_case: SearchCustomers = Depends(get_search_customers_use_case),
 ):
-    needle = _search_text(q, phone=field == "phone")
-    if not needle:
-        return {
-            "query": q, "field": field, "total_count": 0, "active_count": 0,
-            "churned_count": 0, "scored_active_count": 0,
-            "active_without_score_count": 0, "average_score": 0,
-            "risk_distribution": {
-                key: {"count": 0, "percentage": 0}
-                for key in ("alto", "medio", "bajo")
-            },
-            "customers": [],
-        }
-
-    with connect(DB_PATH) as connection:
-        rows = _customer_search_rows(connection)
-
-    customers = []
-    for row in rows:
-        if field == "phone":
-            haystack = _search_text(row["phone"], phone=True)
-        elif field == "email":
-            haystack = _search_text(row["email"])
-        elif field == "first_name":
-            haystack = _search_text(row["first_name"])
-        elif field == "last_name":
-            haystack = _search_text(row["last_name"])
-        elif field == "company_customer_number":
-            haystack = _search_text(row["company_customer_number"])
-        else:
-            haystack = _search_text(f"{row['first_name']} {row['last_name']}")
-        if needle not in haystack:
-            continue
-        customers.append({
-            "customer_id": row["customer_id"],
-            "company_customer_number": row["company_customer_number"],
-            "first_name": row["first_name"],
-            "last_name": row["last_name"],
-            "phone": row["phone"],
-            "email": row["email"],
-            "status": row["status"],
-            "churn_date": row["churn_date"],
-            "risk_score": round(row["current_probability"] * 100, 1)
-                if row["current_probability"] is not None else None,
-            "risk_level": {"high": "alto", "medium": "medio", "low": "bajo"}.get(row["current_level"]),
-            "prediction_at": row["prediction_at"],
-            "risk_stale": bool(row["risk_stale"]),
-            "service": {
-                key: row[key] for key in (
-                    "account_length", "number_vmail_messages", "total_day_minutes",
-                    "total_day_calls", "total_eve_minutes", "total_eve_calls",
-                    "total_night_minutes", "total_night_calls", "total_intl_minutes",
-                    "total_intl_calls", "customer_service_calls", "state",
-                    "international_plan", "voice_mail_plan",
-                )
-            } if row["latest_snapshot_id"] is not None else None,
-        })
-
-    customers.sort(
-        key=lambda item: (
-            item["risk_score"] is None,
-            -(item["risk_score"] or 0),
-            item["last_name"].casefold(),
-            item["first_name"].casefold(),
-        )
-    )
-    active = [item for item in customers if item["status"] == "active"]
-    scored = [item for item in active if item["risk_score"] is not None]
-    distribution = {}
-    for key in ("alto", "medio", "bajo"):
-        quantity = sum(item["risk_level"] == key for item in scored)
-        distribution[key] = {
-            "count": quantity,
-            "percentage": round(quantity / len(scored) * 100, 1) if scored else 0,
-        }
-    average = sum(item["risk_score"] for item in scored) / len(scored) if scored else 0
-    return {
-        "query": q,
-        "field": field,
-        "total_count": len(customers),
-        "active_count": len(active),
-        "churned_count": len(customers) - len(active),
-        "scored_active_count": len(scored),
-        "active_without_score_count": len(active) - len(scored),
-        "average_score": round(average, 1),
-        "risk_distribution": distribution,
-        "customers": customers,
-    }
+    result = use_case.execute(CustomerSearchCriteriaDTO(field=field, query=q))
+    return present_customer_search_result(result)
 
 
 @app.post("/api/customers/{customer_id}/preview")
-def preview_customer_risk(customer_id: int, update: CustomerUpdate):
-    with connect(DB_PATH) as connection:
-        exists = connection.execute(
-            "SELECT customer_id FROM customers WHERE customer_id = ?",
-            (customer_id,),
-        ).fetchone()
-    if exists is None:
-        raise HTTPException(status_code=404, detail="No se encontró la ficha.")
-    _manual_profile(update, 0)
-    if update.status != "active":
-        return {"risk_score": None, "risk_level": None, "message": "Las bajas no reciben un riesgo activo."}
-    model_frame = _features_from_manual(update)
-    probabilities, levels = _score_frame(model_frame)
-    return {
-        "risk_score": round(probabilities[0] * 100, 1),
-        "risk_level": {"high": "alto", "medium": "medio", "low": "bajo"}[levels[0]],
-        "saved": False,
-        "message": "Vista previa; se guardará al pulsar Guardar.",
-    }
+def preview_customer_risk(
+    customer_id: int,
+    update: CustomerUpdate,
+    use_case: PreviewRisk = Depends(get_preview_risk_use_case),
+):
+    assessment = use_case.execute(
+        PreviewRiskRequestDTO(
+            customer_id=customer_id,
+            service=_service_dto_from_manual(update),
+            proposed_status=CustomerStatus(update.status),
+        )
+    )
+    if assessment.probability is None:
+        return {
+            "risk_score": None,
+            "risk_level": None,
+            "message": "Las bajas no reciben un riesgo activo.",
+        }
+    return present_risk_assessment(
+        assessment,
+        saved=False,
+        message="Vista previa; se guardará al pulsar Guardar.",
+    )
+
+
+def _parse_optional_date(raw_date: str | None) -> date | None:
+    if raw_date is None:
+        return None
+    text = raw_date.strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Indica una fecha de baja válida.") from error
 
 
 @app.put("/api/customers/{customer_id}")
-def update_customer(customer_id: int, update: CustomerUpdate):
-    client = ManualClient.model_validate(update.model_dump(exclude={"status", "churn_date"}))
-    profile = _manual_profile(client, 0)
-    if update.status == "churned":
-        parsed = pd.to_datetime(update.churn_date, errors="coerce")
-        if pd.isna(parsed):
-            raise HTTPException(status_code=400, detail="Indica una fecha de baja válida.")
-        churn_date = parsed.date().isoformat()
-    else:
-        churn_date = None
-
-    model_frame = _features_from_manual(client)
-    model_values = model_frame.iloc[0].to_dict()
-    now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-    connection = connect(DB_PATH)
-    try:
-        connection.execute("BEGIN IMMEDIATE")
-        current = connection.execute(
-            "SELECT * FROM customers WHERE customer_id = ?",
-            (customer_id,),
-        ).fetchone()
-        if current is None:
-            raise HTTPException(status_code=404, detail="No se encontró la ficha.")
-        _validate_unique_customer(connection, customer_id, update)
-        latest = connection.execute(
-            """
-            SELECT * FROM customer_snapshots
-            WHERE customer_id = ?
-            ORDER BY captured_at DESC, snapshot_id DESC LIMIT 1
-            """,
-            (customer_id,),
-        ).fetchone()
-        service_changed = latest is None or any(
-            str(_model_values_from_snapshot(latest).get(key, "")).casefold()
-            != str(model_values[key]).casefold()
-            for key in FEATURES
-        )
-        previous_status = current["status"]
-        if update.status == "active" and previous_status == "churned":
-            connection.execute(
-                """
-                UPDATE customers
-                SET company_customer_number = ?, first_name = ?, last_name = ?,
-                    phone = ?, email = ?, status = 'active', churn_date = NULL,
-                    risk_stale = 1
-                WHERE customer_id = ?
-                """,
-                (
-                    profile["company_customer_number"], profile["first_name"],
-                    profile["last_name"], profile["phone"], profile["email"], customer_id,
-                ),
-            )
-        else:
-            stale = 1 if update.status == "churned" else current["risk_stale"]
-            connection.execute(
-                """
-                UPDATE customers
-                SET company_customer_number = ?, first_name = ?, last_name = ?,
-                    phone = ?, email = ?, status = ?, churn_date = ?, risk_stale = ?
-                WHERE customer_id = ?
-                """,
-                (
-                    profile["company_customer_number"], profile["first_name"],
-                    profile["last_name"], profile["phone"], profile["email"],
-                    update.status, churn_date, stale, customer_id,
-                ),
-            )
-
-        snapshot_id = None
-        probability = None
-        level = None
-        if service_changed:
-            snapshot_id = _insert_customer_snapshot(connection, customer_id, model_values, now)
-            if update.status == "active":
-                probabilities, levels = _score_frame(model_frame)
-                probability, level = probabilities[0], levels[0]
-                _insert_customer_prediction(
-                    connection, snapshot_id, probability, level, "Edición de ficha", now
-                )
-                connection.execute(
-                    "UPDATE customers SET risk_stale = 0 WHERE customer_id = ?",
-                    (customer_id,),
-                )
-            else:
-                connection.execute(
-                    "UPDATE customers SET risk_stale = 1 WHERE customer_id = ?",
-                    (customer_id,),
-                )
-        connection.commit()
-        return {
-            "customer_id": customer_id,
-            "service_changed": service_changed,
-            "risk_score": round(probability * 100, 1) if probability is not None else None,
-            "risk_level": {"high": "alto", "medium": "medio", "low": "bajo"}.get(level),
-            "message": "Ficha actualizada.",
-        }
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
+def update_customer(
+    customer_id: int,
+    update: CustomerUpdate,
+    use_case: UpdateCustomer = Depends(get_update_customer_use_case),
+):
+    parsed_date = _parse_optional_date(update.churn_date)
+    profile = CustomerProfileDTO(
+        first_name=update.first_name,
+        last_name=update.last_name,
+        phone=update.phone,
+        email=update.email,
+        company_customer_number=(
+            update.company_customer_number
+            if update.company_customer_number is not None
+            else ""
+        ),
+        status=CustomerStatus(update.status),
+        churn_date=parsed_date,
+    )
+    service = ServiceFeaturesDTO(
+        account_length=update.account_length,
+        number_vmail_messages=update.number_vmail_messages,
+        total_day_minutes=update.total_day_minutes,
+        total_day_calls=update.total_day_calls,
+        total_eve_minutes=update.total_eve_minutes,
+        total_eve_calls=update.total_eve_calls,
+        total_night_minutes=update.total_night_minutes,
+        total_night_calls=update.total_night_calls,
+        total_intl_minutes=update.total_intl_minutes,
+        total_intl_calls=update.total_intl_calls,
+        customer_service_calls=update.customer_service_calls,
+        state=update.state.strip(),
+        international_plan=update.international_plan,
+        voice_mail_plan=update.voice_mail_plan,
+    )
+    result = use_case.execute(customer_id, profile, service)
+    return present_customer_update(result)
 
 
 @app.post("/api/customers/{customer_id}/recalculate")
-def recalculate_customer_risk(customer_id: int):
-    now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-    with connect(DB_PATH) as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        customer = connection.execute(
-            "SELECT status FROM customers WHERE customer_id = ?",
-            (customer_id,),
-        ).fetchone()
-        if customer is None:
-            raise HTTPException(status_code=404, detail="No se encontró la ficha.")
-        if customer["status"] != "active":
-            raise HTTPException(status_code=409, detail="Solo se calcula el riesgo de clientes activos.")
-        snapshot = connection.execute(
-            """
-            SELECT * FROM customer_snapshots
-            WHERE customer_id = ?
-            ORDER BY captured_at DESC, snapshot_id DESC LIMIT 1
-            """,
-            (customer_id,),
-        ).fetchone()
-        if snapshot is None:
-            raise HTTPException(status_code=400, detail="La ficha no tiene datos de servicio para calcular el riesgo.")
-        values = _model_values_from_snapshot(snapshot)
-        model_frame = pd.DataFrame([values], columns=FEATURES)
-        probabilities, levels = _score_frame(model_frame)
-        _insert_customer_prediction(
-            connection, snapshot["snapshot_id"], probabilities[0], levels[0],
-            "Recalcular ficha", now,
-        )
-        connection.execute(
-            "UPDATE customers SET risk_stale = 0 WHERE customer_id = ?",
-            (customer_id,),
-        )
-        return {
-            "customer_id": customer_id,
-            "risk_score": round(probabilities[0] * 100, 1),
-            "risk_level": {"high": "alto", "medium": "medio", "low": "bajo"}[levels[0]],
-        }
+def recalculate_customer_risk(
+    customer_id: int,
+    use_case: RecalculateRisk = Depends(get_recalculate_risk_use_case),
+):
+    assessment = use_case.execute(customer_id)
+    return present_risk_assessment(assessment)
 
 
 @app.get("/api/customers/{customer_id}")
-def customer_detail(customer_id: int):
-    with connect(DB_PATH) as connection:
-        customer = connection.execute(
-            "SELECT * FROM customers WHERE customer_id = ?",
-            (customer_id,),
-        ).fetchone()
-        if customer is None:
-            raise HTTPException(status_code=404, detail="No se encontró la ficha.")
-        snapshots = connection.execute(
-            """
-            SELECT * FROM customer_snapshots
-            WHERE customer_id = ?
-            ORDER BY captured_at DESC, snapshot_id DESC
-            """,
-            (customer_id,),
-        ).fetchall()
-        history = connection.execute(
-            """
-            SELECT s.snapshot_id, s.captured_at, p.risk_probability, p.risk_level,
-                   r.analysis_id, r.created_at AS analysis_date, r.model_artifact, r.horizon
-            FROM customer_snapshots s
-            LEFT JOIN predictions p ON p.snapshot_id = s.snapshot_id
-            LEFT JOIN analysis_runs r ON r.analysis_id = p.analysis_id
-            WHERE s.customer_id = ?
-            ORDER BY s.captured_at DESC, r.analysis_id DESC
-            """,
-            (customer_id,),
-        ).fetchall()
-    return {
-        "customer": dict(customer),
-        "snapshots": [dict(row) for row in snapshots],
-        "history": [
-            {
-                "snapshot_id": row["snapshot_id"],
-                "captured_at": row["captured_at"],
-                "analysis_id": row["analysis_id"],
-                "analysis_date": row["analysis_date"],
-                "risk_score": round(row["risk_probability"] * 100, 1) if row["risk_probability"] is not None else None,
-                "risk_level": {"high": "alto", "medium": "medio", "low": "bajo"}.get(row["risk_level"]) if row["risk_level"] else None,
-                "model_artifact": row["model_artifact"],
-                "horizon": row["horizon"],
-            }
-            for row in history
-        ],
-    }
+def customer_detail(
+    customer_id: int,
+    use_case: GetCustomerDetail = Depends(get_customer_detail_use_case),
+):
+    detail = use_case.execute(customer_id)
+    return present_customer_detail(detail)
 
 
 @app.patch("/api/customers/{customer_id}/status")
-def update_customer_status(customer_id: int, update: CustomerStatusUpdate):
-    churn_date = None
-    if update.status == "churned":
-        parsed = pd.to_datetime(update.churn_date, errors="coerce")
-        if pd.isna(parsed):
-            raise HTTPException(status_code=400, detail="Indica una fecha de baja válida.")
-        churn_date = parsed.date().isoformat()
-    with connect(DB_PATH) as connection:
-        cursor = connection.execute(
-            "UPDATE customers SET status = ?, churn_date = ?, risk_stale = ? WHERE customer_id = ?",
-            (update.status, churn_date, 1 if update.status == "active" else 1, customer_id),
-        )
-        if cursor.rowcount == 0:
-            raise HTTPException(status_code=404, detail="No se encontró la ficha.")
-    return {"customer_id": customer_id, "status": update.status, "churn_date": churn_date}
+def update_customer_status(
+    customer_id: int,
+    update: CustomerStatusUpdate,
+    use_case: ChangeCustomerStatus = Depends(get_change_customer_status_use_case),
+):
+    parsed_date = _parse_optional_date(update.churn_date)
+    saved = use_case.execute(customer_id, CustomerStatus(update.status), churn_date=parsed_date)
+    return present_customer_status_update(saved)
 
 
 @app.delete("/api/customers/{customer_id}")
-def delete_customer(customer_id: int):
-    with connect(DB_PATH) as connection:
-        cursor = connection.execute("DELETE FROM customers WHERE customer_id = ?", (customer_id,))
-        if cursor.rowcount == 0:
-            raise HTTPException(status_code=404, detail="No se encontró la ficha.")
+def delete_customer(
+    customer_id: int,
+    use_case: DeleteCustomer = Depends(get_delete_customer_use_case),
+):
+    use_case.execute(customer_id)
     return {"deleted": True, "customer_id": customer_id}
 
 

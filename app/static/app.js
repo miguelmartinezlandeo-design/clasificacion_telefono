@@ -143,7 +143,7 @@ function statsPage() {
         <div class="summary-tile"><span>Puntuación media</span><strong>—</strong><small>no es una tasa futura</small></div>
       </section>
       <section class="panel">
-        <div class="panel-head"><div><h2>Clientes por nivel</h2><p id="chart-subtitle">Distribución del conjunto de demostración</p></div><span class="demo-pill" id="source-pill">DATOS DE DEMO</span></div>
+        <div class="panel-head"><div><h2>Clientes por nivel</h2><p id="chart-subtitle">Distribución del conjunto de demostración</p></div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><button class="btn btn-outline btn-small" id="view-global-button" type="button" hidden>Ver cartera global</button><span class="demo-pill" id="source-pill">DATOS DE DEMO</span></div></div>
         <div class="bar-list" id="risk-bars"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
         <div class="result-note" id="result-note">Pulsa un nivel para consultar las fichas guardadas en SQLite.</div>
       </section>
@@ -154,7 +154,7 @@ function statsPage() {
             <option value="phone">Teléfono</option><option value="email">Correo</option><option value="first_name">Nombre</option><option value="last_name">Apellido</option><option value="company_customer_number">Número de cliente</option><option value="full_name">Nombre completo</option>
           </select></label><label for="customer-search">Texto de búsqueda<input id="customer-search" name="q" type="search" required maxlength="120" placeholder="Escribe una parte del dato…" /></label><button class="btn btn-primary btn-small" type="submit">Buscar</button></div>
         </form>
-        <div id="group-summary" class="group-summary"></div><div id="customer-list" class="customer-list"><p class="empty-state">Busca un cliente para ver su ficha y riesgo.</p></div>
+        <div id="group-summary" class="group-summary"></div><div id="customer-list" class="customer-list"><p class="empty-state">Busca un cliente para ver su ficha y riesgo.</p></div><div id="customer-pagination" class="customer-pagination" hidden></div>
       </section>
     </div></main>`;
 }
@@ -164,6 +164,9 @@ function setSummary(summary) {
 }
 function getSummary() {
   try { return JSON.parse(sessionStorage.getItem("clientealerta-summary") || "null"); } catch { return null; }
+}
+function clearSummary() {
+  try { sessionStorage.removeItem("clientealerta-summary"); } catch {}
 }
 async function requestJson(url, options = {}) {
   const response = await fetch(url, options);
@@ -227,6 +230,12 @@ function showStats(summary) {
   });
   $("#chart-subtitle").textContent = summary.source || "Distribución del conjunto analizado";
   $("#source-pill").textContent = (summary.source || "").toLowerCase().includes("demo") ? "DATOS DE DEMO" : "ANÁLISIS";
+  const globalButton = $("#view-global-button");
+  if (globalButton) {
+    const isSpecificAnalysis = summary.analysis_id !== null && summary.analysis_id !== undefined
+      || Boolean(summary.source && !summary.source.includes("SQLite"));
+    globalButton.hidden = !isSpecificAnalysis;
+  }
   $("#result-note").textContent = summary.persistence_note || summary.time_horizon || "Riesgo general. El modelo no predice cuándo ocurrirá una baja.";
   const clientResults = summary.client_results || [];
   const resultsHost = $("#manual-client-results");
@@ -248,6 +257,9 @@ async function initHome() {
 function safeText(value){return String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 let activeCustomerSearch=null;
 let activeRiskFilter=null;
+const PAGE_SIZE=10;
+let lastCustomerResults=null;
+let currentCustomerPage=1;
 
 function renderCustomerStats(data){
   const dist=data.risk_distribution||{};
@@ -343,38 +355,79 @@ function bindEditor(form,card,id){
     try{await requestJson("/api/customers/"+id,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(editorPayload(form))});await refreshCustomerResults();}catch(e){displayError(e.message);save.disabled=false;}
   });
 }
-function renderCustomerResults(data){
+function renderCustomerPagination(totalItems,page){
+  const host=$("#customer-pagination");
+  if(!host)return;
+  if(totalItems<=PAGE_SIZE){host.hidden=true;host.innerHTML="";return;}
+  const totalPages=Math.ceil(totalItems/PAGE_SIZE);
+  const start=(page-1)*PAGE_SIZE+1;
+  const end=Math.min(page*PAGE_SIZE,totalItems);
+  host.hidden=false;
+  host.innerHTML=`<button class="btn btn-outline btn-small" type="button" data-page-action="prev" ${page<=1?"disabled":""}>← Anterior</button><span class="pagination-info">Página ${page} de ${totalPages} (mostrando ${start}–${end} de ${totalItems})</span><button class="btn btn-outline btn-small" type="button" data-page-action="next" ${page>=totalPages?"disabled":""}>Siguiente →</button>`;
+  host.querySelectorAll("[data-page-action]").forEach(button=>button.addEventListener("click",()=>{
+    const nextPage=button.dataset.pageAction==="prev"?page-1:page+1;
+    renderCustomerResults(lastCustomerResults,nextPage);
+    $("#customer-browser").scrollIntoView({behavior:"smooth",block:"start"});
+  }));
+}
+function sortCustomersByRisk(customers){
+  return [...customers].sort((a,b)=>{
+    const aMissing=a.risk_score===null||a.risk_score===undefined;
+    const bMissing=b.risk_score===null||b.risk_score===undefined;
+    if(aMissing!==bMissing)return aMissing?1:-1;
+    if(!aMissing&&b.risk_score!==a.risk_score)return b.risk_score-a.risk_score;
+    const last=(a.last_name||"").localeCompare(b.last_name||"","es",{sensitivity:"base"});
+    if(last!==0)return last;
+    return (a.first_name||"").localeCompare(b.first_name||"","es",{sensitivity:"base"});
+  });
+}
+function renderCustomerResults(data,page=1){
+  lastCustomerResults=data;
+  const customers=sortCustomersByRisk(data.customers||[]);
+  const totalPages=Math.max(1,Math.ceil(customers.length/PAGE_SIZE));
+  currentCustomerPage=Math.min(Math.max(1,page),totalPages);
+  const start=(currentCustomerPage-1)*PAGE_SIZE;
+  const pageItems=customers.slice(start,start+PAGE_SIZE);
   renderCustomerStats(data);
   const list=$("#customer-list");
-  list.innerHTML=data.customers.length?data.customers.map(customerCard).join(""):'<p class="empty-state">No se encontraron clientes.</p>';
+  list.innerHTML=pageItems.length?pageItems.map(customerCard).join(""):'<p class="empty-state">No se encontraron clientes.</p>';
   bindCustomerActions();
+  renderCustomerPagination(customers.length,currentCustomerPage);
 }
 async function runGlobalSearch(){
   const field=$("#search-field").value,q=$("#customer-search").value.trim();
   if(!q)return;
-  activeCustomerSearch={field,q};activeRiskFilter=null;
+  activeCustomerSearch={field,q};activeRiskFilter=null;currentCustomerPage=1;
   document.querySelectorAll(".risk-filter").forEach(button=>button.classList.remove("active"));
-  try{renderCustomerResults(await requestJson("/api/customers/search?"+new URLSearchParams({field,q})));}catch(e){displayError(e.message);}
+  try{renderCustomerResults(await requestJson("/api/customers/search?"+new URLSearchParams({field,q})),1);}catch(e){displayError(e.message);}
 }
-async function loadCustomers(riskLevel){
-  activeRiskFilter={riskLevel};activeCustomerSearch=null;
+async function loadCustomers(riskLevel,analysisId=null,page=1){
+  const normalizedAnalysisId=analysisId===undefined?null:analysisId;
+  activeRiskFilter={riskLevel,analysisId:normalizedAnalysisId};activeCustomerSearch=null;
   $("#customer-browser").scrollIntoView({behavior:"smooth",block:"start"});
   try{
-    const data=await requestJson("/api/customers?"+new URLSearchParams({risk_level:riskLevel}));
+    const params=new URLSearchParams({risk_level:riskLevel});
+    if(normalizedAnalysisId!==null)params.set("analysis_id",String(normalizedAnalysisId));
+    const data=await requestJson("/api/customers?"+params);
     const customers=data.customers.map(c=>({...c,status:c.status||"active",risk_stale:Boolean(c.risk_stale)}));
     const counts=Object.fromEntries(["alto","medio","bajo"].map(key=>[key,customers.filter(c=>c.risk_level===key).length]));
     const total=customers.length;
     const risk_distribution=Object.fromEntries(["alto","medio","bajo"].map(key=>[key,{count:counts[key],percentage:total?Math.round(counts[key]/total*1000)/10:0}]));
-    renderCustomerResults({total_count:total,active_count:total,churned_count:0,scored_active_count:total,active_without_score_count:0,average_score:total?Math.round(customers.reduce((sum,c)=>sum+c.risk_score,0)/total*10)/10:0,risk_distribution,customers});
+    renderCustomerResults({total_count:total,active_count:total,churned_count:0,scored_active_count:total,active_without_score_count:0,average_score:total?Math.round(customers.reduce((sum,c)=>sum+c.risk_score,0)/total*10)/10:0,risk_distribution,customers},page);
   }catch(e){displayError(e.message);}
 }
 async function refreshCustomerResults(){
   const search=activeCustomerSearch?{...activeCustomerSearch}:null;
   const risk=activeRiskFilter?{...activeRiskFilter}:null;
-  showStats(await requestJson("/api/demo"));
-  if(search){renderCustomerResults(await requestJson("/api/customers/search?"+new URLSearchParams(search)));return;}
-  if(risk){await loadCustomers(risk.riskLevel);return;}
+  const page=currentCustomerPage;
+  const currentSummary=getSummary();
+  if(!currentSummary||currentSummary.analysis_id===null||currentSummary.analysis_id===undefined){
+    showStats(await requestJson("/api/demo"));
+  }
+  if(search){renderCustomerResults(await requestJson("/api/customers/search?"+new URLSearchParams(search)),page);return;}
+  if(risk){await loadCustomers(risk.riskLevel,risk.analysisId,page);return;}
   $("#customer-list").innerHTML='<p class="empty-state">Busca un cliente para ver su ficha y riesgo.</p>';
+  renderCustomerPagination(0,1);
 }
 async function initStats() {
   const summary=getSummary();
@@ -383,6 +436,21 @@ async function initStats() {
     showStats(data);
     $("#customer-search-form").addEventListener("submit",event=>{event.preventDefault();runGlobalSearch();});
     $("#customer-search").addEventListener("input",()=>{activeCustomerSearch=null;});
+    const globalButton=$("#view-global-button");
+    if(globalButton){
+      globalButton.addEventListener("click",async()=>{
+        clearSummary();
+        activeRiskFilter=null;
+        activeCustomerSearch=null;
+        lastCustomerResults=null;
+        currentCustomerPage=1;
+        $("#group-summary").innerHTML="";
+        $("#customer-list").innerHTML='<p class="empty-state">Busca un cliente para ver su ficha y riesgo.</p>';
+        renderCustomerPagination(0,1);
+        try{showStats(await requestJson("/api/demo"));}
+        catch(error){displayError(error.message);}
+      });
+    }
   }catch(error){$("#summary-grid").innerHTML='<div class="notice">No se han podido cargar los resultados.</div>';displayError(error.message);}
 }
 function initAnalysis() {
