@@ -93,6 +93,18 @@ Las secciones 31–37 preparan `X`, `y`, la división train/test y las transform
 - **61.** Comparación de `min_samples_split` 5, 10, 15 y 20, manteniendo `max_depth=15`, con validación cruzada estratificada. La tabla agrupa por entrenamiento promedio, validación promedio, desviación estándar de validación y brecha media; incluye Accuracy, Precision, Recall, F1-score y ROC-AUC.
 - **62.** Comparación de `min_samples_leaf` 1, 5, 10 y 20, manteniendo `n_estimators=100`, `max_depth=15` y `min_samples_split=20`. Se usan las mismas cinco particiones estratificadas sobre entrenamiento y se deja `X_test` reservado.
 - **63.** Comparación de `n_estimators` 50, 100, 150, 200 y 250, manteniendo `max_depth=15`, `min_samples_split=20` y `min_samples_leaf=1`. Se comparan los promedios de validación para Exactitud, Recall y F1 de `churn=True` en las mismas cinco particiones; `X_test` se mantiene reservado.
+- **64.** Comparación de `max_features` (`sqrt`, `log2`, `0.5` y `None`), manteniendo 100 árboles, `max_depth=15`, `min_samples_split=20` y `min_samples_leaf=1`. Se muestran promedio y desviación estándar de Exactitud, Precision, Recall y F1 en cinco particiones estratificadas; `X_test` sigue reservado.
+- **65.** Creación del pipeline Random Forest con los parámetros elegidos; ajuste con `X_train`, predicciones para entrenamiento y prueba, y comparación de `accuracy_score` en ambos conjuntos.
+- **66.** Matriz de confusión del pipeline optimizado en `X_test`, con filas para valores reales y columnas para predicciones; clases en orden `False` (permanece) y `True` (abandona).
+- **67.** Reporte de clasificación del pipeline optimizado en `X_test`, con Precision, Recall, F1-score y soporte para ambas clases. La interpretación pone especial atención en el Recall de `churn=True`.
+- **68.** Obtención de las probabilidades de permanencia y abandono para `X_test` desde el pipeline optimizado.
+- **69.** Tabla de probabilidades de ambas clases para una muestra de diez clientes.
+- **70.** Promedio de las probabilidades de permanencia y abandono agrupado por resultado real.
+- **71.** Evaluación de las probabilidades de abandono mediante Brier score.
+- **72.** Cálculo de ROC AUC con la probabilidad de `churn=True`.
+- **73.** Gráfico de la curva ROC para distintos umbrales.
+- **74.** Cálculo de Average Precision para `churn=True`.
+- **75.** Conclusión sobre las probabilidades y las métricas de ranking del modelo optimizado.
 
 Dimensiones esperadas antes de transformar, con el conjunto actual:
 
@@ -117,8 +129,9 @@ Al codificar, el número de columnas de `X` aumenta por las categorías de One-H
 
 ## Estado y cómo continuar
 
-- `randomforest.ipynb` conserva el análisis exploratorio y contiene las secciones 31–63 para preparar datos, entrenar y evaluar el pipeline Random Forest, comparar probabilidades, calcular ROC-AUC, ejecutar validación cruzada, revisar posible sobreajuste y comparar hiperparámetros.
-- Las secciones 31–63 deben ejecutarse en orden en Jupyter para obtener las salidas visibles en el notebook. La comparación de `n_estimators` se comprobó con los datos del proyecto usando validación cruzada sobre entrenamiento; `X_test` sigue reservado y no se usó para seleccionar el número de árboles.
+- `randomforest.ipynb` conserva el análisis exploratorio y contiene las secciones 31–75 para preparar datos, entrenar y evaluar el pipeline Random Forest, comparar probabilidades, calcular ROC-AUC y Average Precision, ejecutar validación cruzada, revisar posible sobreajuste y comparar hiperparámetros.
+- Las secciones 31–75 deben ejecutarse en orden en Jupyter para obtener las salidas visibles en el notebook. La selección de parámetros se hizo con validación cruzada sobre entrenamiento; las secciones 65–75 evalúan el modelo elegido en `X_test`.
+- `X_test` ya se utilizó para la evaluación final de las secciones 65–75. No debe reutilizarse para ajustar hiperparámetros; los experimentos posteriores deben basarse en validación cruzada sobre entrenamiento.
 - Resultado de la línea base (100 árboles, sin ponderación de clases): matriz transformada `(2666, 69)`, exactitud **0,919**, y para `churn=True`: precisión **0,85**, recall **0,54**, F1 **0,66**. Matriz de confusión, filas reales y columnas predichas: `[[561, 9], [45, 52]]`.
 - Las probabilidades se obtienen con `predict_proba` para los 667 casos de prueba. La tabla `comparacion` incluye realidad, predicción, probabilidades de permanencia y abandono en porcentaje, y si acertó. Se muestran los primeros diez casos y los diez de mayor probabilidad de abandono.
 - En el conjunto de prueba, la probabilidad media de abandono fue **49,40 %** para quienes realmente abandonaron y **9,31 %** para quienes permanecieron. El Brier score fue **0,0644**.
@@ -211,12 +224,76 @@ En la sección 63 se compararon 50, 100, 150, 200 y 250 árboles con `max_depth=
 
 100 árboles obtuvo los mejores promedios de las tres métricas. Añadir más árboles no mejoró la validación en esta comparación; 50 quedó cerca, pero ligeramente por debajo. Por ahora, 100 es el candidato más conveniente, sin que esto constituya una selección final del resto de hiperparámetros.
 
+### Quinta prueba: `max_features`
+
+Con 100 árboles, `max_depth=15`, `min_samples_split=20` y `min_samples_leaf=1` fijos, se compararon `sqrt`, `log2`, `0.5` y `None` usando las mismas cinco particiones estratificadas de `X_train` y `y_train`. La tabla muestra promedio ± desviación estándar entre particiones:
+
+`max_features` controla cuántas de las aproximadamente 69 variables transformadas se consideran en cada división: `sqrt` considera unas 8, `log2` unas 6, `0.5` alrededor de 34 y `None` todas. No limita el número total de variables usadas por el bosque.
+
+| `max_features` | Exactitud | Precision abandono | Recall abandono | F1 abandono |
+|---|---:|---:|---:|---:|
+| `sqrt` | 0,934 ± 0,014 | 0,962 ± 0,031 | 0,567 ± 0,098 | 0,709 ± 0,079 |
+| `log2` | 0,915 ± 0,007 | 0,982 ± 0,017 | 0,420 ± 0,048 | 0,587 ± 0,048 |
+| `0.5` | 0,950 ± 0,012 | 0,897 ± 0,050 | 0,743 ± 0,048 | 0,813 ± 0,045 |
+| `None` | 0,950 ± 0,010 | 0,889 ± 0,039 | 0,746 ± 0,047 | 0,811 ± 0,041 |
+
+`0.5` y `None` obtuvieron la misma Exactitud media (0,950) y resultados de Recall y F1 muy parecidos. `0.5` tuvo un F1 ligeramente mayor (0,813 frente a 0,811); `None` tuvo un Recall apenas mayor (0,746 frente a 0,743). `log2` obtuvo la mayor Precision (0,982), pero menor Recall (0,420) y F1 (0,587). Las diferencias entre `0.5` y `None` son pequeñas y no constituyen una prueba formal de significancia. Ambos valores quedan como candidatos; `0.5` considera aproximadamente la mitad de las variables disponibles en cada división.
+
+### Sexta prueba: pipeline con los parámetros elegidos
+
+Se creó un pipeline con `n_estimators=100`, `max_depth=15`, `min_samples_split=20`, `min_samples_leaf=1` y `max_features=0.5`. Se ajustó con `X_train` y `y_train`, se obtuvieron predicciones para entrenamiento y prueba, y se muestra una vista de los primeros diez valores reales y predichos en prueba.
+
+| Conjunto | Accuracy |
+|---|---:|
+| Entrenamiento | 0,973 |
+| Prueba | 0,940 |
+
+La diferencia entre Accuracy de entrenamiento y prueba es 0,033 (3,3 puntos porcentuales). El modelo acertó el 94,0 % de los casos de prueba en esta evaluación. Las secciones 66 y 67 completan la evaluación mostrando los errores por clase y las métricas del reporte de clasificación.
+
+### Matriz de confusión y reporte del modelo optimizado
+
+Las secciones 66 y 67 calculan ambas métricas sobre `y_test` y `predicciones_test_optimizado`, generadas por el pipeline de la sección 65. La matriz presenta primero `False` (permanece) y después `True` (abandona), con las clases reales en filas y las predichas en columnas. El reporte incluye las métricas para ambas clases; la interpretación prioriza el Recall de `churn=True`, es decir, la proporción de abandonos reales que detecta el modelo.
+
+Resultados en el conjunto de prueba:
+
+| Real (filas) / predicho (columnas) | Permanece (`False`) | Abandona (`True`) |
+|---|---:|---:|
+| Permanece (`False`) | 560 | 10 |
+| Abandona (`True`) | 30 | 67 |
+
+El modelo detectó **67 de los 97 abandonos** y no detectó **30**; además, clasificó erróneamente como abandono a 10 clientes que permanecían.
+
+| Clase | Precision | Recall | F1-score | Casos |
+|---|---:|---:|---:|---:|
+| Permanece (`False`) | 0,949 | 0,982 | 0,966 | 570 |
+| Abandona (`True`) | 0,870 | 0,691 | 0,770 | 97 |
+
+La exactitud del reporte es **0,940**. Frente a la línea base, el Recall de abandono subió de **0,536** a **0,691**, y el F1 de **0,658** a **0,770**. Aun así, el modelo no detecta cerca del 31 % de los clientes que abandonan, por lo que esa clase sigue siendo el principal aspecto a vigilar. Estos resultados completan la descripción del conjunto de prueba; no se deben usar para volver a seleccionar o ajustar hiperparámetros.
+
+### Probabilidades, Brier score, ROC AUC y Average Precision
+
+Las secciones 68–74 usan `predict_proba` del pipeline optimizado para obtener las probabilidades de ambas clases. La tabla por resultado real muestra el promedio de dichas probabilidades:
+
+| Resultado real | Prob. permanece | Prob. abandono |
+|---|---:|---:|
+| Abandona | 37,55 % | 62,45 % |
+| Permanece | 93,14 % | 6,86 % |
+
+| Métrica en prueba | Resultado | Interpretación breve |
+|---|---:|---|
+| Brier score | 0,0545 | Menor es mejor; mide el error de las probabilidades de abandono. |
+| ROC AUC | 0,8697 | Mide la capacidad de ordenar abandonos por encima de quienes permanecen a través de distintos umbrales. |
+| Average Precision | 0,7953 | Resume precisión y recall de `churn=True` a través de distintos umbrales; es útil con la clase minoritaria. |
+
+En comparación con la línea base evaluada en prueba, el Brier score mejoró de **0,0644** a **0,0545** y Average Precision aumentó de **0,777** a **0,7953**; ROC AUC bajó de **0,8967** a **0,8697**. El resultado es mixto: mejora el error probabilístico y Average Precision, pero la capacidad de ordenación medida por ROC AUC es menor. Las probabilidades medias muestran que el modelo asigna más probabilidad de abandono a quienes realmente abandonan que a quienes permanecen. Estas métricas describen el modelo elegido y no se deben usar para volver a ajustar parámetros, porque `X_test` es el conjunto de evaluación final.
+
 ## Punto de reanudación del estudio
 
-El trabajo queda documentado hasta la **sección 63** de `randomforest.ipynb`. La prioridad acordada es **reducir el sobreajuste**, vigilando que Recall y F1-score para `churn=True` no se deterioren demasiado.
+El trabajo queda documentado hasta la **sección 75** de `randomforest.ipynb`. La evaluación incluye clasificación, probabilidades por clase, Brier score, ROC AUC y Average Precision, con especial atención a `churn=True`.
 
-- `max_depth=15` y `min_samples_split=20` siguen siendo candidatos provisionales. Para `min_samples_leaf`, el valor 1 conserva mejor el Recall y F1 de validación entre los valores probados, mientras que 20 reduce más las brechas a costa de un Recall muy bajo. Aún no hay una configuración final.
-- Las comparaciones se hicieron variando un hiperparámetro a la vez. Antes de fijar la configuración, conviene comprobar en validación cruzada el comportamiento conjunto de los candidatos y revisar el compromiso entre brecha y detección de abandonos.
-- Mantener `X_test` reservado durante cualquier selección. Cuando se acuerde la configuración final usando solo validación cruzada, evaluar el conjunto de prueba una sola vez y registrar sus métricas.
-- La comparación de `n_estimators` favoreció 100 árboles frente a 50, 150, 200 y 250 en Exactitud, Recall y F1 medios de validación. Mantenerlo como candidato mientras se estudia la configuración conjunta, y evaluar `X_test` solo al final.
+- El pipeline evaluado combina `n_estimators=100`, `max_depth=15`, `min_samples_split=20`, `min_samples_leaf=1` y `max_features=0.5`. Estos valores se escogieron mediante comparaciones sucesivas de un parámetro a la vez; no se ha hecho una búsqueda conjunta exhaustiva.
+- Las comparaciones de hiperparámetros se hicieron variando un parámetro a la vez. Después se reunió la configuración elegida en un pipeline y se evaluó su Accuracy en entrenamiento y prueba; no se realizó una búsqueda conjunta exhaustiva.
+- `X_test` no se usó para seleccionar los parámetros y se utilizó en las secciones 65–75 para evaluar el pipeline elegido. No usar los resultados de prueba para volver a ajustar la configuración.
+- La comparación de `n_estimators` favoreció 100 árboles frente a 50, 150, 200 y 250 en Exactitud, Recall y F1 medios de validación.
+- En la comparación de `max_features`, `0.5` y `None` tuvieron rendimientos medios muy parecidos; se eligió `0.5` para el pipeline final por su F1 ligeramente mayor y porque considera aproximadamente la mitad de las variables por división.
 - No se han ajustado `class_weight` ni el umbral de clasificación. La guía de preguntas y prompts está en `PREGUNTAS_Y_PROMPTS_RANDOMFOREST.md`.

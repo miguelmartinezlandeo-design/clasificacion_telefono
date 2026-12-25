@@ -1,0 +1,5 @@
+fastapi[standard]
+pandas
+openpyxl
+joblib
+scikit-learn==1.9.0
