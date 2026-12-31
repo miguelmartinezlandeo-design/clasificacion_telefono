@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f7f8fc" />
+    <meta name="description" content="ClienteAlerta convierte los datos de clientes en señales de riesgo de abandono." />
+    <title>ClienteAlerta — Anticípate al abandono</title>
+    <link rel="stylesheet" href="/static/styles.css?v=20261218-3" />
+  </head>
+  <body>
+    <div id="app"><div style="max-width:1180px;margin:80px auto;padding:24px;color:#172033;font:16px system-ui,sans-serif">Iniciando ClienteAlerta…</div></div>
+    <script>
+      window.addEventListener("error", (event) => {
+        const app = document.getElementById("app");
+        if (app && app.dataset.rendered !== "true") {
+          app.innerHTML = '<main style="max-width:760px;margin:80px auto;padding:24px;color:#172033;font:16px system-ui,sans-serif"><h1>No se pudo cargar la interfaz</h1><p>Detalle del error:</p><pre></pre></main>';
+          app.querySelector("pre").textContent = [event.message, event.filename, "Línea " + event.lineno + ", columna " + event.colno].filter(Boolean).join("\\n");
+        }
+      });
+    </script>
+    <script src="/static/app.js?v=20261218-3" defer></script>
+  </body>
+</html>
